@@ -1,0 +1,863 @@
+const TOKEN_KEY = "clipbox_api_token";
+const LAYOUT_KEY = "clipbox_layout_mode";
+const COLOR_SCHEME_KEY = "color-scheme";
+
+const PLATFORM_LABELS = {
+  wechat: "公众号",
+  xhs: "小红书",
+  zhihu: "知乎",
+  x: "X",
+  douyin: "抖音",
+  bilibili: "B 站",
+  web: "网页",
+  image: "截图",
+  text: "文本",
+};
+
+const state = {
+  token: localStorage.getItem(TOKEN_KEY) || "",
+  layout: localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "masonry",
+  status: "unread",
+  platform: "all",
+  tag: "",
+  showAllTags: false,
+  lastCounts: null,
+  q: "",
+  items: [],
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => {
+    el.hidden = true;
+  }, 2600);
+}
+
+// Fallback for browsers without <dialog closedby="any"> support (e.g. Safari)
+function setupDialogLightDismiss(dialog) {
+  dialog.querySelectorAll("[data-close-dialog]").forEach((btn) => {
+    btn.addEventListener("click", () => dialog.close());
+  });
+
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (!inside) {
+        dialog.close();
+      }
+    });
+  }
+}
+
+async function apiFetch(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", `Bearer ${state.token}`);
+  const res = await fetch(path, { ...options, headers });
+  if (res.status === 401) {
+    logout();
+    throw new Error("密钥无效或已失效");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败 (${res.status})`);
+  }
+  return data;
+}
+
+function formatTime(ms) {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function copyText(text, successMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch {
+    showToast("复制失败，请手动长按复制");
+  }
+}
+
+async function compressImageFile(file) {
+  if (file.size <= 800 * 1024) return file;
+  const bitmap = await createImageBitmap(file);
+  const maxW = 1280;
+  const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.75));
+  if (blob && blob.size > 920 * 1024) {
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
+  }
+  return new File([blob], "screenshot.jpg", { type: "image/jpeg" });
+}
+
+function openDrawer() {
+  $("sidebar")?.classList.add("open");
+  $("drawerBackdrop").hidden = false;
+}
+
+function closeDrawer() {
+  $("sidebar")?.classList.remove("open");
+  $("drawerBackdrop").hidden = true;
+}
+
+function selectTag(tagName) {
+  state.tag = state.tag === tagName ? "" : tagName;
+  closeDrawer();
+  loadItems();
+}
+
+const MAX_SIDEBAR_TAGS = 12;
+
+function renderCounts(counts) {
+  if (!counts) return;
+  state.lastCounts = counts;
+  $("count-unread").textContent = counts.status.unread ?? 0;
+  $("count-archived").textContent = counts.status.archived ?? 0;
+  $("count-all").textContent = counts.status.all ?? 0;
+
+  for (const key of Object.keys(PLATFORM_LABELS)) {
+    const el = $(`pcount-${key}`);
+    if (el) el.textContent = counts.platform[key] ?? 0;
+  }
+
+  const tagsNav = $("tagsNav");
+  const tagEntries = Object.entries(counts.tags || {}).sort((a, b) => b[1] - a[1]);
+  tagsNav.innerHTML = "";
+  if (!tagEntries.length) {
+    const empty = document.createElement("span");
+    empty.className = "muted small-text";
+    empty.textContent = "暂无标签";
+    tagsNav.append(empty);
+    return;
+  }
+
+  const visibleEntries = state.showAllTags
+    ? tagEntries
+    : tagEntries.slice(0, MAX_SIDEBAR_TAGS);
+
+  if (
+    !state.showAllTags &&
+    state.tag &&
+    !visibleEntries.some(([name]) => name === state.tag)
+  ) {
+    const activeEntry = tagEntries.find(([name]) => name === state.tag);
+    if (activeEntry) visibleEntries.push(activeEntry);
+  }
+
+  for (const [name, cnt] of visibleEntries) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tag-pill${state.tag === name ? " active" : ""}`;
+    btn.textContent = `#${name} (${cnt})`;
+    btn.addEventListener("click", () => selectTag(name));
+    tagsNav.append(btn);
+  }
+
+  const hiddenCount = tagEntries.length - MAX_SIDEBAR_TAGS;
+  if (hiddenCount > 0) {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "tag-pill muted";
+    toggleBtn.textContent = state.showAllTags ? "收起" : `展开全部 (+${hiddenCount})`;
+    toggleBtn.addEventListener("click", () => {
+      state.showAllTags = !state.showAllTags;
+      renderCounts(state.lastCounts);
+    });
+    tagsNav.append(toggleBtn);
+  }
+}
+
+function openEditModal(item) {
+  $("editId").value = item.id;
+  $("editTitle").value = item.title || "";
+  $("editNote").value = item.note || "";
+  $("editTags").value = item.tags || "";
+  $("editDialog").showModal();
+}
+
+function updateBatchButtons() {
+  const hasItems = state.items.length > 0;
+  $("batchReadBtn").hidden = !(state.status === "unread" && hasItems);
+  $("batchClearBtn").hidden = !(state.status === "archived" && hasItems);
+
+  const statusLabels = { unread: "未读", archived: "已读", all: "全部收藏" };
+  const parts = [statusLabels[state.status] || "未读"];
+  if (state.platform !== "all") {
+    parts.push(PLATFORM_LABELS[state.platform] || state.platform);
+  }
+  if (state.tag) {
+    parts.push(`#${state.tag}`);
+  }
+  parts.push(`${state.items.length} 条`);
+  const summaryEl = $("listSummary");
+  if (summaryEl) summaryEl.textContent = parts.join(" · ");
+}
+
+function renderItems() {
+  const grid = $("itemsGrid");
+  const empty = $("emptyState");
+  grid.innerHTML = "";
+  updateBatchButtons();
+
+  if (!state.items.length) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const item of state.items) {
+    const card = document.createElement("article");
+    card.className = "card";
+
+    const meta = document.createElement("div");
+    meta.className = "card-meta";
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = PLATFORM_LABELS[item.platform] || item.platform;
+    const time = document.createElement("time");
+    time.textContent = formatTime(item.created_at);
+    meta.append(badge, time);
+    card.append(meta);
+
+    const title = document.createElement("h3");
+    title.className = "card-title";
+    if (item.url) {
+      const a = document.createElement("a");
+      a.href = item.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = item.title || item.url;
+      title.append(a);
+    } else {
+      title.textContent = item.title || "未命名收藏";
+    }
+    card.append(title);
+
+    if (item.url) {
+      const urlEl = document.createElement("div");
+      urlEl.className = "card-url";
+      urlEl.textContent = item.url;
+      card.append(urlEl);
+    }
+
+    if (item.ai_summary) {
+      const aiBox = document.createElement("div");
+      aiBox.className = "ai-box";
+      const aiText = document.createElement("span");
+      aiText.className = "ai-text";
+      aiText.textContent = `✨ ${item.ai_summary}`;
+      aiBox.append(aiText);
+      card.append(aiBox);
+    }
+
+    if (item.note) {
+      const noteEl = document.createElement("p");
+      noteEl.className = "card-note";
+      noteEl.textContent = `📝 ${item.note}`;
+      card.append(noteEl);
+    }
+
+    if (item.has_image || item.cover_url) {
+      const imgUrl = item.has_image
+        ? `/api/items/${encodeURIComponent(item.id)}/image?token=${encodeURIComponent(state.token)}`
+        : `/api/items/${encodeURIComponent(item.id)}/cover?token=${encodeURIComponent(state.token)}`;
+      const img = document.createElement("img");
+      img.className = "card-thumb";
+      img.src = imgUrl;
+      img.alt = item.title || "封面缩略图";
+      img.loading = "lazy";
+      img.addEventListener("error", () => img.remove());
+      img.addEventListener("click", () => {
+        $("lightboxTitle").textContent = item.title || "图片预览";
+        $("lightboxImg").src = imgUrl;
+        $("lightboxDialog").showModal();
+      });
+      card.append(img);
+    }
+
+    if (item.ai_ocr) {
+      const details = document.createElement("details");
+      details.className = "ai-ocr";
+      const summary = document.createElement("summary");
+      summary.textContent = "🔍 识别文字 (OCR)";
+      const pre = document.createElement("pre");
+      pre.textContent = item.ai_ocr;
+      details.append(summary, pre);
+      card.append(details);
+    }
+
+    const tagList = (item.tags || "")
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tagList.length) {
+      const tagsWrap = document.createElement("div");
+      tagsWrap.className = "card-tags";
+      for (const t of tagList) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = `tag-pill${state.tag === t ? " active" : ""}`;
+        pill.textContent = `#${t}`;
+        pill.addEventListener("click", () => selectTag(t));
+        tagsWrap.append(pill);
+      }
+      card.append(tagsWrap);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+
+    if (item.url) {
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "btn btn-ghost small-btn";
+      copyBtn.textContent = "复制链接";
+      copyBtn.addEventListener("click", () => copyText(item.url, "已复制链接"));
+      actions.append(copyBtn);
+    }
+
+    const editBtn = document.createElement("button");
+    editBtn.className = "btn btn-ghost small-btn";
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", () => openEditModal(item));
+    actions.append(editBtn);
+
+    const aiBtn = document.createElement("button");
+    aiBtn.className = "btn btn-ghost small-btn";
+    aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+    aiBtn.addEventListener("click", async () => {
+      aiBtn.disabled = true;
+      aiBtn.textContent = "分析中…";
+      try {
+        await apiFetch(`/api/items/${encodeURIComponent(item.id)}/analyze`, {
+          method: "POST",
+        });
+        showToast("AI 分析完成");
+        loadItems();
+      } catch (err) {
+        showToast(err.message);
+        aiBtn.disabled = false;
+        aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+      }
+    });
+    actions.append(aiBtn);
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.className = "btn btn-ghost small-btn";
+    const nextStatus = item.status === "unread" ? "archived" : "unread";
+    toggleBtn.textContent = item.status === "unread" ? "标为已读" : "标为未读";
+    toggleBtn.addEventListener("click", async () => {
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      showToast(nextStatus === "archived" ? "已标为已读" : "已标为未读");
+      loadItems();
+    });
+    actions.append(toggleBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn btn-ghost small-btn btn-danger";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", async () => {
+      if (!confirm("确定删除这条收藏吗？")) return;
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      showToast("已删除");
+      loadItems();
+    });
+    actions.append(delBtn);
+
+    card.append(actions);
+    grid.append(card);
+  }
+}
+
+async function loadItems() {
+  try {
+    const params = new URLSearchParams({
+      status: state.status,
+      platform: state.platform,
+    });
+    if (state.tag) params.set("tag", state.tag);
+    if (state.q) params.set("q", state.q);
+    const data = await apiFetch(`/api/items?${params.toString()}`);
+    state.items = data.items || [];
+    renderCounts(data.counts);
+    renderItems();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+function getSystemScheme() {
+  return darkMedia.matches ? "dark" : "light";
+}
+
+function getEffectiveScheme() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(COLOR_SCHEME_KEY);
+  } catch {}
+  return stored === "dark" || stored === "light" ? stored : getSystemScheme();
+}
+
+function syncThemeUI() {
+  const effective = getEffectiveScheme();
+  const desktopBtn = $("themeToggleBtn");
+  const mobileBtn = $("mobileThemeBtn");
+  if (desktopBtn) {
+    desktopBtn.textContent = effective === "dark" ? "☀️ 浅色" : "🌙 深色";
+    desktopBtn.title = effective === "dark" ? "切换到浅色模式" : "切换到深色模式";
+  }
+  if (mobileBtn) {
+    mobileBtn.textContent = effective === "dark" ? "☀️" : "🌙";
+  }
+}
+
+function toggleColorScheme() {
+  const target = getEffectiveScheme() === "dark" ? "light" : "dark";
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  try {
+    if (target === getSystemScheme()) {
+      localStorage.removeItem(COLOR_SCHEME_KEY);
+      if (meta) meta.content = "light dark";
+    } else {
+      localStorage.setItem(COLOR_SCHEME_KEY, target);
+      if (meta) meta.content = target;
+    }
+  } catch {
+    if (meta) meta.content = target;
+  }
+  syncThemeUI();
+}
+
+function applyLayoutMode(mode) {
+  state.layout = mode === "grid" ? "grid" : "masonry";
+  localStorage.setItem(LAYOUT_KEY, state.layout);
+  const grid = $("itemsGrid");
+  grid.classList.toggle("layout-masonry", state.layout === "masonry");
+  grid.classList.toggle("layout-grid", state.layout === "grid");
+  document.querySelectorAll("[data-layout]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.layout === state.layout);
+  });
+}
+
+function showApp() {
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+  $("apiEndpointCode").textContent = `${location.origin}/api/collect`;
+  applyLayoutMode(state.layout);
+  loadItems();
+}
+
+function logout() {
+  state.token = "";
+  localStorage.removeItem(TOKEN_KEY);
+  showAuthMode(false);
+}
+
+async function openSettingsModal() {
+  try {
+    const data = await apiFetch("/api/settings");
+    $("settingsApiToken").value = data.api_token || "";
+    $("settingsNewPassword").value = "";
+    $("settingsConfirmPassword").value = "";
+    $("settingsDialog").showModal();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function showAuthMode(isSetup) {
+  state.isSetupMode = isSetup;
+  $("authSubtitle").textContent = isSetup
+    ? "首次初始化 · 设置你的访问密码"
+    : "输入访问密码以打开收藏夹";
+  $("tokenInput").placeholder = isSetup ? "设置登录密码（至少 4 位）..." : "输入访问密码...";
+  $("tokenInput").autocomplete = isSetup ? "new-password" : "current-password";
+  $("setupConfirmInput").hidden = !isSetup;
+  $("setupConfirmInput").required = isSetup;
+  $("setupHint").hidden = !isSetup;
+  $("authSubmitBtn").textContent = isSetup ? "完成初始化并进入" : "进入收藏夹";
+  $("appView").hidden = true;
+  $("authView").hidden = false;
+}
+
+async function init() {
+  ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog"].forEach((id) =>
+    setupDialogLightDismiss($(id))
+  );
+
+  $("authForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const password = $("tokenInput").value.trim();
+    const errEl = $("authError");
+    errEl.hidden = true;
+    try {
+      if (state.isSetupMode) {
+        const confirmPwd = $("setupConfirmInput").value.trim();
+        if (password.length < 4) {
+          throw new Error("登录密码长度至少需要 4 位");
+        }
+        if (password !== confirmPwd) {
+          throw new Error("两次输入的密码不一致");
+        }
+        const res = await fetch("/api/auth/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.sessionToken) {
+          throw new Error(data.error || "初始化失败");
+        }
+        state.token = data.sessionToken;
+        localStorage.setItem(TOKEN_KEY, state.token);
+        $("tokenInput").value = "";
+        $("setupConfirmInput").value = "";
+        showApp();
+        showToast("初始化完成！可在左下角「设置」中查看自动生成的 API_TOKEN");
+        return;
+      }
+
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.needs_setup) {
+        showAuthMode(true);
+        return;
+      }
+      if (!res.ok || !data.sessionToken) {
+        throw new Error(data.error || "密码不正确");
+      }
+      state.token = data.sessionToken;
+      localStorage.setItem(TOKEN_KEY, state.token);
+      $("tokenInput").value = "";
+      showApp();
+    } catch (err) {
+      state.token = "";
+      errEl.textContent = err.message || "验证失败";
+      errEl.hidden = false;
+    }
+  });
+
+  $("openDrawerBtn")?.addEventListener("click", openDrawer);
+  $("closeDrawerBtn")?.addEventListener("click", closeDrawer);
+  $("drawerBackdrop")?.addEventListener("click", closeDrawer);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDrawer();
+  });
+
+  $("logoutBtn").addEventListener("click", () => {
+    closeDrawer();
+    logout();
+  });
+  $("themeToggleBtn")?.addEventListener("click", toggleColorScheme);
+  $("mobileThemeBtn")?.addEventListener("click", toggleColorScheme);
+  darkMedia.addEventListener("change", syncThemeUI);
+  window.addEventListener("storage", (e) => {
+    if (e.key === COLOR_SCHEME_KEY) {
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.content = e.newValue ?? "light dark";
+      syncThemeUI();
+    }
+  });
+  syncThemeUI();
+  $("batchReadBtn")?.addEventListener("click", async () => {
+    if (!confirm("确定将当前筛选出的未读内容全部标为已读吗？")) return;
+    const btn = $("batchReadBtn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/items/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "mark_all_read",
+          platform: state.platform,
+          tag: state.tag,
+          q: state.q,
+        }),
+      });
+      showToast(`已将 ${res.count ?? 0} 条标为已读`);
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("batchClearBtn")?.addEventListener("click", async () => {
+    if (!confirm("确定永久清空当前筛选出的已读内容吗？此操作不可恢复。")) return;
+    const btn = $("batchClearBtn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/items/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "clear_read",
+          platform: state.platform,
+          tag: state.tag,
+          q: state.q,
+        }),
+      });
+      showToast(`已清空 ${res.count ?? 0} 条已读内容`);
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("refreshBtn").addEventListener("click", loadItems);
+  $("openAddBtn").addEventListener("click", () => $("addDialog").showModal());
+  $("openSettingsBtn").addEventListener("click", () => {
+    closeDrawer();
+    openSettingsModal();
+  });
+  $("openGuideBtn").addEventListener("click", () => {
+    closeDrawer();
+    $("guideDialog").showModal();
+  });
+  $("copyEndpointBtn").addEventListener("click", () =>
+    copyText(`${location.origin}/api/collect`, "接口地址已复制")
+  );
+
+  $("copyApiTokenBtn").addEventListener("click", () => {
+    const val = $("settingsApiToken").value.trim();
+    if (!val) return;
+    copyText(val, "API_TOKEN 已复制");
+  });
+
+  $("genApiTokenBtn").addEventListener("click", () => {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    $("settingsApiToken").value = token;
+  });
+
+  $("apiTokenForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("saveApiTokenBtn");
+    btn.disabled = true;
+    try {
+      const api_token = $("settingsApiToken").value.trim();
+      await apiFetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_token }),
+      });
+      showToast("API_TOKEN 已更新");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("passwordForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pwd = $("settingsNewPassword").value.trim();
+    const confirmPwd = $("settingsConfirmPassword").value.trim();
+    if (pwd !== confirmPwd) {
+      showToast("两次输入的密码不一致");
+      return;
+    }
+    const btn = $("savePasswordBtn");
+    btn.disabled = true;
+    try {
+      await apiFetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_password: pwd }),
+      });
+      $("settingsNewPassword").value = "";
+      $("settingsConfirmPassword").value = "";
+      showToast("登录密码已更新");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.querySelectorAll("[data-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => applyLayoutMode(btn.dataset.layout));
+  });
+
+  document.querySelectorAll("[data-status]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-status]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.status = btn.dataset.status;
+      closeDrawer();
+      loadItems();
+    });
+  });
+
+  document.querySelectorAll("[data-platform]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-platform]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.platform = btn.dataset.platform;
+      closeDrawer();
+      loadItems();
+    });
+  });
+
+  let searchTimer;
+  $("searchInput").addEventListener("input", (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.q = e.target.value.trim();
+      loadItems();
+    }, 220);
+  });
+
+  $("addForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const submitBtn = $("addSubmitBtn");
+    submitBtn.disabled = true;
+    try {
+      const form = new FormData();
+      form.set("text", $("addText").value);
+      form.set("title", $("addTitle").value);
+      form.set("note", $("addNote").value);
+      form.set("tags", $("addTags").value);
+      const file = $("addImage").files?.[0];
+      if (file) {
+        const compressed = await compressImageFile(file);
+        form.set("image", compressed);
+      }
+      const res = await apiFetch("/api/collect", { method: "POST", body: form });
+      $("addForm").reset();
+      $("addDialog").close();
+      showToast(
+        res.duplicate
+          ? "该内容已收藏过，未重复保存"
+          : "已保存（AI 后台分析中，稍后刷新可见摘要）"
+      );
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $("editForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const submitBtn = $("editSubmitBtn");
+    submitBtn.disabled = true;
+    try {
+      const id = $("editId").value;
+      await apiFetch(`/api/items/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: $("editTitle").value,
+          note: $("editNote").value,
+          tags: $("editTags").value,
+        }),
+      });
+      $("editDialog").close();
+      showToast("修改已保存");
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // Global paste shortcut for quick desktop capture (links or screenshots)
+  window.addEventListener("paste", async (e) => {
+    if (!state.token) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+    const items = e.clipboardData?.items || [];
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        try {
+          const compressed = await compressImageFile(file);
+          const form = new FormData();
+          form.set("image", compressed);
+          const res = await apiFetch("/api/collect", { method: "POST", body: form });
+          showToast(
+            res.duplicate ? "该截图已收藏过，未重复保存" : "粘贴的截图已保存（AI 后台识图中）"
+          );
+          loadItems();
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
+    }
+
+    const text = e.clipboardData?.getData("text")?.trim();
+    if (text && /^https?:\/\//i.test(text)) {
+      try {
+        const res = await apiFetch("/api/collect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        showToast(
+          res.duplicate ? "该链接已收藏过，未重复保存" : "粘贴的链接已保存（AI 后台摘要中）"
+        );
+        loadItems();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  });
+
+  const statusData = await fetch("/api/auth/status")
+    .then((r) => r.json())
+    .catch(() => ({ initialized: true }));
+
+  if (!statusData.initialized) {
+    showAuthMode(true);
+    return;
+  }
+
+  if (state.token) {
+    try {
+      await apiFetch("/api/auth/verify");
+      showApp();
+      return;
+    } catch {
+      // fall through to auth view
+    }
+  }
+  showAuthMode(false);
+}
+
+init();

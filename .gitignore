@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+.api-token.local
+.env
+wrangler.local.jsonc
+.DS_Store

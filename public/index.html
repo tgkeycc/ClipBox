@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        document.querySelector('meta[name="color-scheme"]').content =
+          localStorage.getItem("color-scheme") ?? "light dark";
+      } catch {}
+    </script>
+    <title>ClipBox · 跨端稍后阅读收藏夹</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Unlock Gate -->
+    <main id="authView" class="auth-view" hidden>
+      <section class="auth-card">
+        <div class="brand-mark">CB</div>
+        <h1>ClipBox</h1>
+        <p id="authSubtitle" class="muted">输入访问密码以打开收藏夹</p>
+        <form id="authForm" class="auth-form">
+          <label for="tokenInput" class="sr-only">访问密码</label>
+          <input
+            id="tokenInput"
+            type="password"
+            placeholder="输入访问密码..."
+            autocomplete="current-password"
+            required
+          />
+          <input
+            id="setupConfirmInput"
+            type="password"
+            placeholder="再次确认登录密码..."
+            autocomplete="new-password"
+            hidden
+          />
+          <button type="submit" id="authSubmitBtn" class="btn btn-primary">进入收藏夹</button>
+        </form>
+        <p id="setupHint" class="muted small-text" hidden>
+          首次使用请设置登录密码，系统将自动生成用于 iOS 快捷指令的 API_TOKEN（可在后台设置中查看或修改）。
+        </p>
+        <p id="authError" class="error-text" hidden></p>
+      </section>
+    </main>
+
+    <!-- Main App -->
+    <div id="appView" class="app-shell" hidden>
+      <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <div class="brand-row">
+            <span class="brand-mark small">CB</span>
+            <span class="brand-name">ClipBox</span>
+          </div>
+          <button type="button" id="closeDrawerBtn" class="icon-btn mobile-only" aria-label="关闭菜单">✕</button>
+        </div>
+
+        <nav class="nav-section status-nav" aria-label="状态筛选">
+          <button class="nav-item active" data-status="unread">
+            <span>📥 未读</span>
+            <span class="count" id="count-unread">0</span>
+          </button>
+          <button class="nav-item" data-status="archived">
+            <span>✅ 已读</span>
+            <span class="count" id="count-archived">0</span>
+          </button>
+          <button class="nav-item" data-status="all">
+            <span>🗂️ 全部收藏</span>
+            <span class="count" id="count-all">0</span>
+          </button>
+        </nav>
+
+        <div class="nav-label">按平台筛选（未读）</div>
+        <nav class="nav-section platform-nav" id="platformNav" aria-label="平台筛选">
+          <button class="nav-item active" data-platform="all">
+            <span>全部平台</span>
+          </button>
+          <button class="nav-item" data-platform="wechat">
+            <span>公众号</span>
+            <span class="count" id="pcount-wechat">0</span>
+          </button>
+          <button class="nav-item" data-platform="xhs">
+            <span>小红书</span>
+            <span class="count" id="pcount-xhs">0</span>
+          </button>
+          <button class="nav-item" data-platform="zhihu">
+            <span>知乎</span>
+            <span class="count" id="pcount-zhihu">0</span>
+          </button>
+          <button class="nav-item" data-platform="x">
+            <span>X / Twitter</span>
+            <span class="count" id="pcount-x">0</span>
+          </button>
+          <button class="nav-item" data-platform="douyin">
+            <span>抖音</span>
+            <span class="count" id="pcount-douyin">0</span>
+          </button>
+          <button class="nav-item" data-platform="bilibili">
+            <span>B 站</span>
+            <span class="count" id="pcount-bilibili">0</span>
+          </button>
+          <button class="nav-item" data-platform="web">
+            <span>网页</span>
+            <span class="count" id="pcount-web">0</span>
+          </button>
+          <button class="nav-item" data-platform="image">
+            <span>纯截图</span>
+            <span class="count" id="pcount-image">0</span>
+          </button>
+          <button class="nav-item" data-platform="text">
+            <span>纯文本</span>
+            <span class="count" id="pcount-text">0</span>
+          </button>
+        </nav>
+
+        <div class="nav-label">按标签筛选</div>
+        <div id="tagsNav" class="tags-nav">
+          <span class="muted small-text">暂无标签</span>
+        </div>
+
+        <div class="sidebar-footer">
+          <button id="openSettingsBtn" class="btn btn-ghost full-width">⚙️ 设置</button>
+          <button id="openGuideBtn" class="btn btn-ghost full-width">📱 iOS 快捷指令配置</button>
+          <button id="logoutBtn" class="btn btn-ghost full-width muted">退出锁定</button>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="search-wrap">
+            <input
+              id="searchInput"
+              type="search"
+              placeholder="搜索标题、链接、备注、标签或截图文字…"
+              aria-label="搜索收藏"
+            />
+          </div>
+          <div class="topbar-actions">
+            <button type="button" id="themeToggleBtn" class="btn btn-ghost" aria-label="切换深浅色模式">🌙 深色</button>
+            <button type="button" id="mobileThemeBtn" class="btn btn-ghost mobile-only" aria-label="切换深浅色模式">🌙</button>
+            <button id="refreshBtn" class="btn btn-ghost" title="刷新列表">↻ 刷新</button>
+            <button id="openAddBtn" class="btn btn-primary">+ 添加收藏</button>
+            <button type="button" id="openDrawerBtn" class="btn btn-ghost mobile-only menu-btn" aria-label="打开侧边栏">☰</button>
+          </div>
+        </header>
+
+        <section id="contentArea" class="content-area">
+          <div class="list-toolbar">
+            <div class="list-toolbar-actions">
+              <div class="layout-switch" role="group" aria-label="布局切换">
+                <button type="button" class="layout-btn active" data-layout="masonry">瀑布流</button>
+                <button type="button" class="layout-btn" data-layout="grid">网格</button>
+              </div>
+              <button type="button" id="batchReadBtn" class="btn btn-ghost" hidden>✓ 全部已读</button>
+              <button type="button" id="batchClearBtn" class="btn btn-ghost btn-danger" hidden>🗑 清空已读</button>
+            </div>
+            <div id="listSummary" class="list-summary muted"></div>
+          </div>
+          <div id="itemsGrid" class="items-grid"></div>
+          <div id="emptyState" class="empty-state" hidden>
+            <p class="empty-title">这里空空如也</p>
+            <p class="muted">
+              在手机上通过快捷指令分享帖子或截图，或者直接在此页面按
+              <kbd>Cmd/Ctrl + V</kbd> 粘贴链接/图片。
+            </p>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Add Item Dialog -->
+    <dialog id="addDialog" class="modal" closedby="any" aria-labelledby="addDialogTitle">
+      <div class="modal-header">
+        <h2 id="addDialogTitle">添加收藏</h2>
+        <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">✕</button>
+      </div>
+      <form id="addForm" class="modal-body">
+        <label class="field">
+          <span>链接或分享口令</span>
+          <textarea
+            id="addText"
+            rows="3"
+            placeholder="直接粘贴链接，或小红书/抖音/知乎分享文案（会自动提取 URL）"
+          ></textarea>
+        </label>
+        <label class="field">
+          <span>标题（可选，留空自动抓取网页标题）</span>
+          <input id="addTitle" type="text" placeholder="可选" />
+        </label>
+        <label class="field">
+          <span>备注（可选）</span>
+          <input id="addNote" type="text" placeholder="写一句为什么收藏它…" />
+        </label>
+        <label class="field">
+          <span>标签（可选，用逗号分隔，留空会由 AI 自动生成）</span>
+          <input id="addTags" type="text" placeholder="例如：AI, 效率, 工具" />
+        </label>
+        <label class="field">
+          <span>截图上传（可选，自动压缩到 950KB 内）</span>
+          <input id="addImage" type="file" accept="image/*" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-dialog>取消</button>
+          <button type="submit" class="btn btn-primary" id="addSubmitBtn">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Edit Item Dialog -->
+    <dialog id="editDialog" class="modal" closedby="any" aria-labelledby="editDialogTitle">
+      <div class="modal-header">
+        <h2 id="editDialogTitle">编辑收藏</h2>
+        <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">✕</button>
+      </div>
+      <form id="editForm" class="modal-body">
+        <input id="editId" type="hidden" />
+        <label class="field">
+          <span>标题</span>
+          <input id="editTitle" type="text" required />
+        </label>
+        <label class="field">
+          <span>备注</span>
+          <textarea id="editNote" rows="3" placeholder="写点想法、摘录或待办…"></textarea>
+        </label>
+        <label class="field">
+          <span>自定义标签（用逗号分隔）</span>
+          <input id="editTags" type="text" placeholder="例如：AI, 效率, 教程" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-dialog>取消</button>
+          <button type="submit" class="btn btn-primary" id="editSubmitBtn">保存修改</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Image Lightbox Dialog -->
+    <dialog id="lightboxDialog" class="modal lightbox" closedby="any" aria-labelledby="lightboxTitle">
+      <div class="modal-header">
+        <h2 id="lightboxTitle">截图预览</h2>
+        <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">✕</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" alt="收藏截图大图" />
+      </div>
+    </dialog>
+
+    <!-- Settings Dialog -->
+    <dialog id="settingsDialog" class="modal" closedby="any" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle">⚙️ 设置</h2>
+        <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="apiTokenForm" class="settings-section">
+          <label class="field">
+            <span>API_TOKEN（供 iOS 快捷指令上传使用）</span>
+            <div class="inline-input-row">
+              <input id="settingsApiToken" type="text" placeholder="输入自定义 API_TOKEN（至少 6 位）" required />
+              <button type="button" class="btn btn-ghost small-btn" id="copyApiTokenBtn">复制</button>
+              <button type="button" class="btn btn-ghost small-btn" id="genApiTokenBtn">随机</button>
+            </div>
+          </label>
+          <p class="muted small-text">修改并保存后，手机快捷指令的 Authorization 头部需同步改为新的 API_TOKEN。</p>
+          <div class="settings-actions">
+            <button type="submit" class="btn btn-primary small-btn" id="saveApiTokenBtn">保存 API_TOKEN</button>
+          </div>
+        </form>
+
+        <hr class="divider" />
+
+        <form id="passwordForm" class="settings-section">
+          <label class="field">
+            <span>修改网页登录密码</span>
+            <input id="settingsNewPassword" type="password" placeholder="输入新登录密码（至少 4 位）" autocomplete="new-password" required />
+          </label>
+          <label class="field">
+            <span>确认新密码</span>
+            <input id="settingsConfirmPassword" type="password" placeholder="再次输入新密码" autocomplete="new-password" required />
+          </label>
+          <div class="settings-actions">
+            <button type="submit" class="btn btn-primary small-btn" id="savePasswordBtn">保存登录密码</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- iOS Shortcut Guide Dialog -->
+    <dialog id="guideDialog" class="modal guide-modal" closedby="any" aria-labelledby="guideTitle">
+      <div class="modal-header">
+        <h2 id="guideTitle">📱 iOS 快捷指令配置指南</h2>
+        <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body guide-content">
+        <p class="muted">你的专属收藏接口地址（点击可复制）：</p>
+        <div class="code-row">
+          <code id="apiEndpointCode"></code>
+          <button type="button" class="btn btn-ghost small-btn" id="copyEndpointBtn">复制</button>
+        </div>
+
+        <h3>快捷指令 1：分享链接 / 口令（开启「在共享表单中显示」）</h3>
+        <ol>
+          <li>接收来自共享表单的「URL 和文本」</li>
+          <li>添加操作「获取 URL 内容」：
+            <ul>
+              <li>URL：填上面的接口地址</li>
+              <li>方法：<code>POST</code></li>
+              <li>请求头：<code>Authorization</code> = <code>Bearer 你的API_TOKEN</code></li>
+              <li>请求体：<code>JSON</code>，字段 <code>text</code> = <code>快捷指令输入</code></li>
+            </ul>
+          </li>
+          <li>添加操作「显示通知」：“已存入 ClipBox”</li>
+        </ol>
+
+        <h3>快捷指令 2：一键截屏上传（推荐绑定「轻点背面两下」）</h3>
+        <ol>
+          <li>添加操作「截屏」</li>
+          <li>添加操作「调整图像大小」：宽度 <code>1080</code>，高度自动</li>
+          <li>添加操作「转换图像」：格式 <code>JPEG</code>，质量调至约 <code>70%</code>（确保 &lt; 950KB，免费存入 D1）</li>
+          <li>添加操作「获取 URL 内容」：
+            <ul>
+              <li>URL：填上面的接口地址</li>
+              <li>方法：<code>POST</code></li>
+              <li>请求头：<code>Authorization</code> = <code>Bearer 你的API_TOKEN</code></li>
+              <li>请求体：选 <code>文件</code>，选择 <code>转换后的图像</code></li>
+            </ul>
+          </li>
+          <li>添加操作「显示通知」：“截图已存入 ClipBox”</li>
+        </ol>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
