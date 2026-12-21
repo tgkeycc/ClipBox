@@ -349,7 +349,7 @@ function createCardElement(item) {
 
   const aiBtn = document.createElement("button");
   aiBtn.className = "btn btn-ghost small-btn";
-  aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+  aiBtn.textContent = item.ai_summary || item.ai_ocr ? "✨ AI 重新分析" : "✨ AI 分析";
   aiBtn.addEventListener("click", async () => {
     aiBtn.disabled = true;
     aiBtn.textContent = "分析中…";
@@ -362,7 +362,7 @@ function createCardElement(item) {
     } catch (err) {
       showToast(err.message);
       aiBtn.disabled = false;
-      aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+      aiBtn.textContent = item.ai_summary || item.ai_ocr ? "✨ AI 重新分析" : "✨ AI 分析";
     }
   });
   actions.append(aiBtn);
