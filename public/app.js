@@ -103,18 +103,18 @@ async function copyText(text, successMsg) {
 }
 
 async function compressImageFile(file) {
-  if (file.size <= 800 * 1024) return file;
+  if (file.size <= 250 * 1024) return file;
   const bitmap = await createImageBitmap(file);
-  const maxW = 1280;
+  const maxW = 1080;
   const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.75));
-  if (blob && blob.size > 920 * 1024) {
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.65));
+  if (blob && blob.size > 850 * 1024) {
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.5));
   }
   return new File([blob], "screenshot.jpg", { type: "image/jpeg" });
 }
@@ -442,7 +442,9 @@ async function loadItems(append = false) {
 
     const data = await apiFetch(`/api/items?${params.toString()}`);
     const fetched = data.items || [];
-    state.total = Number(data.total ?? fetched.length);
+    if (typeof data.total === "number") {
+      state.total = data.total;
+    }
     state.hasMore = Boolean(data.has_more);
     state.items = append ? [...state.items, ...fetched] : fetched;
     state.offset = state.items.length;

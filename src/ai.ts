@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+
 const AI_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct" as const;
 
 export interface AiAnalysisResult {
@@ -8,13 +10,7 @@ export interface AiAnalysisResult {
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
 
 function extractResponseText(raw: unknown): string {
