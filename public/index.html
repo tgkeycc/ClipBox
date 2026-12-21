@@ -201,7 +201,7 @@
           <input id="addTags" type="text" placeholder="例如：AI, 效率, 工具" />
         </label>
         <label class="field">
-          <span>截图上传（可选，自动压缩到 950KB 内）</span>
+          <span>截图上传（可选，自动压缩到 500KB 内）</span>
           <input id="addImage" type="file" accept="image/*" />
         </label>
         <div class="modal-footer">
@@ -339,7 +339,7 @@
         <ol>
           <li>添加操作「截屏」</li>
           <li>添加操作「调整图像大小」：宽度 <code>1080</code>，高度自动</li>
-          <li>添加操作「转换图像」：格式 <code>JPEG</code>，质量调至约 <code>70%</code>（确保 &lt; 950KB，免费存入 D1）</li>
+          <li>添加操作「转换图像」：格式 <code>JPEG</code>，质量调至约 <code>60%</code>（确保 &lt; 500KB，免费存入 D1）</li>
           <li>添加操作「获取 URL 内容」：
             <ul>
               <li>URL：填上面的接口地址</li>
@@ -353,7 +353,7 @@
       </div>
     </dialog>
 
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="toast" class="toast" popover="manual" role="status" aria-live="polite" hidden></div>
     <script src="/app.js" type="module"></script>
   </body>
 </html>

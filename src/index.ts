@@ -2,9 +2,14 @@ import { Buffer } from "node:buffer";
 import { analyzeImageWithAI, analyzeTextOrLinkWithAI } from "./ai";
 import {
   detectImageMimeFromBytes,
+  detectPlatform,
+  expandShortUrl,
   fetchPageMetadata,
+  isHeicBytes,
+  normalizeClientIp,
   normalizeUrlForDedup,
   parseShareInput,
+  safeFetch,
   type Platform,
 } from "./parser";
 
@@ -21,15 +26,80 @@ function resolveSafeImageMime(bytes: Uint8Array): string | null {
   return detected && ALLOWED_IMAGE_MIMES.has(detected) ? detected : null;
 }
 
-const MAX_IMAGE_BYTES = 950 * 1024; // 950 KB (safely under D1's 1 MB row limit)
+const HEIC_REJECT_MSG =
+  "检测到 iPhone HEIC 原图（浏览器无法直接显示），请在快捷指令中先添加「转换图像 → JPEG（质量 60%）」后再上传。";
+
+const MAX_IMAGE_BYTES = 500 * 1024; // 500 KB (keeps 500 MB free D1 comfortably holding 2,500+ screenshots)
+const MAX_REQUEST_BODY_BYTES = 1_500_000; // 1.5 MB hard cap on incoming request payloads
+const MAX_JSON_CONTROL_BYTES = 64 * 1024; // 64 KB cap on JSON control endpoints
 const MAX_COVER_BYTES = 10 * 1024 * 1024; // 10 MB cap for proxied cover thumbnails
+const MAX_AI_ATTEMPTS = 3;
+const CRON_AI_BATCH_LIMIT = 8;
+
+let hashMigratedInIsolate = false;
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("Payload too large");
+  }
+}
+
+async function readBodyBytesWithLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const declaredLen = Number(request.headers.get("content-length") || 0);
+  if (declaredLen > maxBytes) {
+    throw new PayloadTooLargeError();
+  }
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const buf = Buffer.concat(chunks);
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+async function readJsonBody(
+  request: Request,
+  maxBytes = MAX_JSON_CONTROL_BYTES
+): Promise<Record<string, unknown>> {
+  const bytes = await readBodyBytesWithLimit(request, maxBytes);
+  if (bytes.byteLength === 0) return {};
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function decodeRouteId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 const SESSION_COOKIE_NAME = "cb_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const PBKDF2_ITERATIONS = 40_000;
 const MAX_LOGIN_FAILURES = 5;
 const LOGIN_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 
-const ITEM_SELECT_COLUMNS = `id, type, platform, url, title, note, tags, ai_summary, ai_ocr, cover_url, image_mime, has_image, status, created_at, updated_at`;
+const ITEM_SELECT_COLUMNS = `id, type, platform, url, title, note, tags, ai_summary, ai_ocr, ai_status, ai_attempts, cover_url, image_mime, has_image, status, created_at, updated_at`;
 
 interface ItemRow {
   id: string;
@@ -41,6 +111,8 @@ interface ItemRow {
   tags: string;
   ai_summary: string;
   ai_ocr: string;
+  ai_status: "pending" | "done" | "failed";
+  ai_attempts: number;
   cover_url: string;
   image_mime: string | null;
   has_image: number;
@@ -56,10 +128,11 @@ interface ImageRow {
 
 function normalizeTags(raw: string): string {
   const parts = raw
+    .slice(0, 500)
     .split(/[,，\n]+/)
     .map((t) => t.replace(/^#+/, "").trim())
     .filter((t) => t.length > 0 && t.length <= 24);
-  return Array.from(new Set(parts)).join(",");
+  return Array.from(new Set(parts)).slice(0, 12).join(",");
 }
 
 function escapeSqlLike(input: string): string {
@@ -82,12 +155,18 @@ function jsonResponse(
     status,
     headers: {
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
       ...extraHeaders,
     },
   });
 }
 
-function buildSessionCookie(token: string, requestUrl: URL, maxAgeSeconds = SESSION_TTL_SECONDS): string {
+function buildSessionCookie(
+  token: string,
+  requestUrl: URL,
+  maxAgeSeconds = SESSION_TTL_SECONDS
+): string {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",
@@ -184,11 +263,12 @@ async function verifyPasswordHash(
     const iterations = Number(parts[1]);
     const saltHex = parts[2];
     const expectedHex = parts[3];
-    if (!Number.isFinite(iterations) || iterations < 10_000) {
+    if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 200_000) {
       return { valid: false, needsUpgrade: false };
     }
     const actualHex = await derivePbkdf2Hex(password, saltHex, iterations);
-    return { valid: await verifyToken(actualHex, expectedHex), needsUpgrade: false };
+    const valid = await verifyToken(actualHex, expectedHex);
+    return { valid, needsUpgrade: valid && iterations > PBKDF2_ITERATIONS };
   }
 
   // Legacy salted SHA-256 fallback (auto-upgraded to PBKDF2 on successful login)
@@ -252,6 +332,16 @@ async function setSetting(env: Env, key: string, value: string): Promise<void> {
     .run();
 }
 
+async function insertSettingIfAbsent(env: Env, key: string, value: string): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO NOTHING`
+  )
+    .bind(key, value, Date.now())
+    .run();
+  return Boolean(res.meta.changes && res.meta.changes > 0);
+}
+
 async function getSettingsMap(env: Env, keys: string[]): Promise<Record<string, string>> {
   const placeholders = keys.map(() => "?").join(",");
   const res = await env.DB.prepare(
@@ -276,8 +366,8 @@ async function getOrCreateSessionSecret(env: Env): Promise<string> {
   const existing = await getSetting(env, "session_secret");
   if (existing) return existing;
   const created = generateRandomHex(32);
-  await setSetting(env, "session_secret", created);
-  return created;
+  await insertSettingIfAbsent(env, "session_secret", created);
+  return (await getSetting(env, "session_secret")) || created;
 }
 
 async function rotateSessionSecret(env: Env): Promise<string> {
@@ -290,8 +380,8 @@ async function getOrCreateApiToken(env: Env): Promise<string> {
   const existing = await getSetting(env, "api_token");
   if (existing) return existing;
   const created = generateRandomHex(16);
-  await setSetting(env, "api_token", created);
-  return created;
+  await insertSettingIfAbsent(env, "api_token", created);
+  return (await getSetting(env, "api_token")) || created;
 }
 
 function extractHeaderToken(request: Request): string {
@@ -310,7 +400,6 @@ function isSameOriginMutation(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") {
     return true;
   }
-  // Requests authenticated via explicit Authorization / X-Api-Token header (e.g. iOS Shortcuts) are not vulnerable to browser Cookie CSRF
   if (extractHeaderToken(request)) {
     return true;
   }
@@ -401,20 +490,27 @@ function isAutoGeneratedTitle(title: string, url: string | null): boolean {
   return false;
 }
 
-async function runItemEnrichment(env: Env, id: string): Promise<void> {
-  const row = await env.DB.prepare(
-    `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE id = ?`
-  )
+async function runItemEnrichment(
+  env: Env,
+  id: string,
+  isManual = false
+): Promise<{ found: boolean; aiSucceeded: boolean; emptyContent: boolean }> {
+  const row = await env.DB.prepare(`SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE id = ?`)
     .bind(id)
     .first<ItemRow>();
 
-  if (!row) return;
+  if (!row) return { found: false, aiSucceeded: false, emptyContent: false };
+
+  const baseAttempts = isManual ? 0 : Number(row.ai_attempts || 0);
+  const nextAttempts = baseAttempts + 1;
 
   let nextTitle = row.title;
   let nextSummary = row.ai_summary;
   let nextOcr = row.ai_ocr;
   let nextTags = row.tags;
   let nextCover = row.cover_url || "";
+  let aiSucceeded = false;
+  let emptyContent = false;
 
   let imgBytes: Uint8Array | null = null;
   let imgMime = row.image_mime || "image/jpeg";
@@ -435,7 +531,8 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
       title: row.title,
       note: row.note,
     });
-    if (ai) {
+    if (ai && (ai.summary || ai.ocr)) {
+      aiSucceeded = true;
       if (ai.title && canReplaceTitle) {
         nextTitle = ai.title;
       }
@@ -458,19 +555,37 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
       excerpt = meta.excerpt;
     }
 
-    const ai = await analyzeTextOrLinkWithAI(env, {
-      title: nextTitle,
-      url: row.url,
-      excerpt,
-      note: row.note,
-    });
-    if (ai) {
-      if (ai.summary) nextSummary = ai.summary;
-      if (!nextTags && ai.tags.length > 0) {
-        nextTags = normalizeTags(ai.tags.join(","));
+    const hasMeaningfulText =
+      Boolean(excerpt.trim()) ||
+      Boolean(row.note.trim()) ||
+      !isAutoGeneratedTitle(nextTitle, row.url);
+
+    if (!hasMeaningfulText) {
+      emptyContent = true;
+    } else {
+      const ai = await analyzeTextOrLinkWithAI(env, {
+        title: nextTitle,
+        url: row.url,
+        excerpt,
+        note: row.note,
+      });
+      if (ai && ai.summary) {
+        aiSucceeded = true;
+        nextSummary = ai.summary;
+        if (!nextTags && ai.tags.length > 0) {
+          nextTags = normalizeTags(ai.tags.join(","));
+        }
       }
     }
   }
+
+  const alreadyHasAiResult = Boolean(nextSummary || nextOcr);
+  const nextAiStatus: "done" | "pending" | "failed" =
+    aiSucceeded || alreadyHasAiResult
+      ? "done"
+      : nextAttempts >= MAX_AI_ATTEMPTS
+        ? "failed"
+        : "pending";
 
   // Conditional update so concurrent user edits to title/tags are never overwritten by background AI
   await env.DB.prepare(
@@ -478,6 +593,8 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
      SET title = CASE WHEN title = ? THEN ? ELSE title END,
          ai_summary = ?,
          ai_ocr = ?,
+         ai_status = ?,
+         ai_attempts = ?,
          cover_url = CASE WHEN ? != '' THEN ? ELSE cover_url END,
          tags = CASE WHEN tags = '' THEN ? ELSE tags END,
          updated_at = ?
@@ -488,6 +605,8 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
       nextTitle,
       nextSummary,
       nextOcr,
+      nextAiStatus,
+      nextAttempts,
       nextCover,
       nextCover,
       nextTags,
@@ -495,6 +614,8 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
       id
     )
     .run();
+
+  return { found: true, aiSucceeded, emptyContent };
 }
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
@@ -519,12 +640,95 @@ async function computeContentHash(input: {
   return `txt:${await sha256Hex(textPayload)}`;
 }
 
+async function backfillLegacyUrlHashesOnce(env: Env): Promise<void> {
+  if (hashMigratedInIsolate) return;
+  const done = await getSetting(env, "hash_v2_migrated");
+  if (done) {
+    hashMigratedInIsolate = true;
+    return;
+  }
+
+  let cursorId = "";
+  while (true) {
+    const rows = await env.DB.prepare(
+      `SELECT id, url, content_hash FROM items
+       WHERE url IS NOT NULL AND url != '' AND id > ?
+       ORDER BY id ASC
+       LIMIT 200`
+    )
+      .bind(cursorId)
+      .all<{ id: string; url: string; content_hash: string }>();
+
+    if (rows.results.length === 0) break;
+    cursorId = rows.results[rows.results.length - 1].id;
+
+    const updates = [];
+    for (const row of rows.results) {
+      const freshHash = `url:${await sha256Hex(normalizeUrlForDedup(row.url))}`;
+      if (freshHash !== row.content_hash) {
+        updates.push(
+          env.DB.prepare("UPDATE OR IGNORE items SET content_hash = ? WHERE id = ?").bind(
+            freshHash,
+            row.id
+          )
+        );
+      }
+    }
+    if (updates.length > 0) {
+      await env.DB.batch(updates);
+    }
+    if (rows.results.length < 200) break;
+  }
+
+  await setSetting(env, "hash_v2_migrated", "1");
+  hashMigratedInIsolate = true;
+}
+
+function validateUploadedImage(bytes: Uint8Array): { mime: string | null; error: Response | null } {
+  if (bytes.byteLength > MAX_IMAGE_BYTES) {
+    return {
+      mime: null,
+      error: jsonResponse(
+        {
+          error: `图片过大 (${Math.round(bytes.byteLength / 1024)} KB)，上限为 500 KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG（质量 60%）。`,
+        },
+        413
+      ),
+    };
+  }
+  if (isHeicBytes(bytes)) {
+    return {
+      mime: null,
+      error: jsonResponse({ error: HEIC_REJECT_MSG }, 415),
+    };
+  }
+  const safeMime = resolveSafeImageMime(bytes);
+  if (!safeMime) {
+    return {
+      mime: null,
+      error: jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415),
+    };
+  }
+  return { mime: safeMime, error: null };
+}
+
 async function handleCollect(
   request: Request,
   env: Env,
   ctx: ExecutionContext
 ): Promise<Response> {
-  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  let rawBytes: Uint8Array;
+  try {
+    rawBytes = await readBodyBytesWithLimit(request, MAX_REQUEST_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return jsonResponse({ error: "请求内容过大（上限 1.5 MB）" }, 413);
+    }
+    throw err;
+  }
+
+  const rawContentType = request.headers.get("content-type") ?? "";
+  const contentType = rawContentType.toLowerCase();
 
   let rawUrl = "";
   let rawText = "";
@@ -535,12 +739,19 @@ async function handleCollect(
   let imageMime: string | null = null;
 
   if (contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
-    rawUrl = String(form.get("url") ?? "");
-    rawText = String(form.get("text") ?? form.get("content") ?? "");
-    rawTitle = String(form.get("title") ?? "");
-    rawNote = String(form.get("note") ?? "");
-    rawTags = String(form.get("tags") ?? "");
+    let form: FormData;
+    try {
+      form = await new Response(rawBytes, {
+        headers: { "Content-Type": rawContentType },
+      }).formData();
+    } catch {
+      return jsonResponse({ error: "无效的表单数据格式" }, 400);
+    }
+    rawUrl = String(form.get("url") ?? "").slice(0, 2048);
+    rawText = String(form.get("text") ?? form.get("content") ?? "").slice(0, 20_000);
+    rawTitle = String(form.get("title") ?? "").slice(0, 300);
+    rawNote = String(form.get("note") ?? "").slice(0, 10_000);
+    rawTags = String(form.get("tags") ?? "").slice(0, 500);
 
     let fileEntry = form.get("image") ?? form.get("file") ?? form.get("photo");
     if (!fileEntry || typeof fileEntry === "string") {
@@ -555,33 +766,37 @@ async function handleCollect(
       if (fileEntry.size > MAX_IMAGE_BYTES) {
         return jsonResponse(
           {
-            error: `图片过大 (${Math.round(fileEntry.size / 1024)} KB)，上限为 950 KB。请在快捷指令中先调整图像大小并转换为 JPEG（质量 70%）。`,
+            error: `图片过大 (${Math.round(fileEntry.size / 1024)} KB)，上限为 500 KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG（质量 60%）。`,
           },
           413
         );
       }
       if (fileEntry.size > 0) {
         const bytes = new Uint8Array(await fileEntry.arrayBuffer());
-        const safeMime = resolveSafeImageMime(bytes);
-        if (!safeMime) {
-          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
-        }
+        const check = validateUploadedImage(bytes);
+        if (check.error) return check.error;
         imageBytes = bytes;
-        imageMime = safeMime;
+        imageMime = check.mime;
       }
     }
   } else if (contentType.includes("application/json")) {
-    const body = (await request.json()) as Record<string, unknown>;
-    rawUrl = typeof body.url === "string" ? body.url : "";
+    const bodyText = new TextDecoder().decode(rawBytes);
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(bodyText) as Record<string, unknown>;
+    } catch {
+      return jsonResponse({ error: "无效的 JSON 格式" }, 400);
+    }
+    rawUrl = typeof body.url === "string" ? body.url.slice(0, 2048) : "";
     rawText =
       typeof body.text === "string"
-        ? body.text
+        ? body.text.slice(0, 20_000)
         : typeof body.content === "string"
-          ? body.content
+          ? body.content.slice(0, 20_000)
           : "";
-    rawTitle = typeof body.title === "string" ? body.title : "";
-    rawNote = typeof body.note === "string" ? body.note : "";
-    rawTags = typeof body.tags === "string" ? body.tags : "";
+    rawTitle = typeof body.title === "string" ? body.title.slice(0, 300) : "";
+    rawNote = typeof body.note === "string" ? body.note.slice(0, 10_000) : "";
+    rawTags = typeof body.tags === "string" ? body.tags.slice(0, 500) : "";
 
     if (typeof body.image_base64 === "string" && body.image_base64.trim()) {
       let decoded: { bytes: Uint8Array; mime: string };
@@ -590,49 +805,32 @@ async function handleCollect(
       } catch {
         return jsonResponse({ error: "image_base64 格式无效" }, 400);
       }
-      if (decoded.bytes.byteLength > MAX_IMAGE_BYTES) {
-        return jsonResponse(
-          { error: `图片过大 (${Math.round(decoded.bytes.byteLength / 1024)} KB)，上限为 950 KB。` },
-          413
-        );
-      }
-      const safeMime = resolveSafeImageMime(decoded.bytes);
-      if (!safeMime) {
-        return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
-      }
+      const check = validateUploadedImage(decoded.bytes);
+      if (check.error) return check.error;
       imageBytes = decoded.bytes;
-      imageMime = safeMime;
+      imageMime = check.mime;
     }
   } else if (
     contentType.startsWith("image/") ||
     contentType.includes("application/octet-stream") ||
     !contentType
   ) {
-    const buf = await request.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    const detectedMime = detectImageMimeFromBytes(bytes);
-    if (contentType.startsWith("image/") || detectedMime) {
-      if (buf.byteLength > MAX_IMAGE_BYTES) {
-        return jsonResponse(
-          {
-            error: `图片过大 (${Math.round(buf.byteLength / 1024)} KB)，上限为 950 KB。请在「转换为 JPEG」里把质量调到 60%~70%。`,
-          },
-          413
-        );
-      }
-      if (buf.byteLength > 0) {
-        const safeMime = resolveSafeImageMime(bytes);
-        if (!safeMime) {
-          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
-        }
-        imageBytes = bytes;
-        imageMime = safeMime;
+    if (
+      contentType.startsWith("image/") ||
+      detectImageMimeFromBytes(rawBytes) ||
+      isHeicBytes(rawBytes)
+    ) {
+      if (rawBytes.byteLength > 0) {
+        const check = validateUploadedImage(rawBytes);
+        if (check.error) return check.error;
+        imageBytes = rawBytes;
+        imageMime = check.mime;
       }
     } else {
-      rawText = new TextDecoder().decode(bytes);
+      rawText = new TextDecoder().decode(rawBytes).slice(0, 20_000);
     }
   } else {
-    rawText = await request.text();
+    rawText = new TextDecoder().decode(rawBytes).slice(0, 20_000);
   }
 
   const hasImage = Boolean(imageBytes && imageBytes.byteLength > 0);
@@ -648,6 +846,29 @@ async function handleCollect(
     hasImage,
   });
 
+  // Expand known short links (xhslink.com, b23.tv, v.douyin.com, t.co) via fast header-only redirect check
+  if (parsed.url) {
+    const expanded = await expandShortUrl(parsed.url);
+    if (expanded !== parsed.url) {
+      const oldHost = (() => {
+        try {
+          return new URL(parsed.url).hostname.replace(/^www\./, "");
+        } catch {
+          return "";
+        }
+      })();
+      parsed.url = expanded;
+      parsed.platform = detectPlatform(expanded, hasImage);
+      if (parsed.title === oldHost) {
+        try {
+          parsed.title = new URL(expanded).hostname.replace(/^www\./, "");
+        } catch {
+          // keep
+        }
+      }
+    }
+  }
+
   const itemType: "link" | "image" | "text" = hasImage
     ? "image"
     : parsed.url
@@ -661,23 +882,45 @@ async function handleCollect(
     note: parsed.note,
   });
 
-  const existing = parsed.url
-    ? await env.DB.prepare(
-        `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE content_hash = ? OR url = ? LIMIT 1`
-      )
-        .bind(contentHash, parsed.url)
-        .first<ItemRow>()
-    : await env.DB.prepare(
-        `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE content_hash = ? LIMIT 1`
-      )
-        .bind(contentHash)
-        .first<ItemRow>();
+  // Ensure legacy rows have normalized hashes before dedup check (1-time migration cached per isolate)
+  await backfillLegacyUrlHashesOnce(env);
 
-  if (existing) {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const normalizedTags = normalizeTags(rawTags);
+
+  // Atomic race-free insert using UNIQUE INDEX on content_hash (INSERT OR IGNORE prevents TOCTOU duplicate writes)
+  const insertRes = await env.DB.prepare(
+    `INSERT OR IGNORE INTO items (id, type, platform, url, title, note, tags, ai_summary, ai_ocr, ai_status, ai_attempts, image_mime, has_image, content_hash, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 'pending', 0, ?, ?, ?, 'unread', ?, ?)`
+  )
+    .bind(
+      id,
+      itemType,
+      parsed.platform,
+      parsed.url,
+      parsed.title,
+      parsed.note,
+      normalizedTags,
+      imageMime,
+      hasImage ? 1 : 0,
+      contentHash,
+      now,
+      now
+    )
+    .run();
+
+  if (!insertRes.meta.changes) {
+    const existing = await env.DB.prepare(
+      `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE content_hash = ? LIMIT 1`
+    )
+      .bind(contentHash)
+      .first<ItemRow>();
+
     console.log(
       JSON.stringify({
         message: "item_duplicate_skipped",
-        existingId: existing.id,
+        existingId: existing?.id ?? null,
         type: itemType,
       })
     );
@@ -686,41 +929,18 @@ async function handleCollect(
         ok: true,
         duplicate: true,
         message: "该内容已收藏过，未重复保存",
-        item: { ...existing, has_image: Boolean(existing.has_image) },
+        item: existing ? { ...existing, has_image: Boolean(existing.has_image) } : null,
       },
       200
     );
   }
 
-  const id = crypto.randomUUID();
-  const now = Date.now();
-  const normalizedTags = normalizeTags(rawTags);
-
-  const insertItemStmt = env.DB.prepare(
-    `INSERT INTO items (id, type, platform, url, title, note, tags, ai_summary, ai_ocr, image_mime, has_image, content_hash, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, 'unread', ?, ?)`
-  ).bind(
-    id,
-    itemType,
-    parsed.platform,
-    parsed.url,
-    parsed.title,
-    parsed.note,
-    normalizedTags,
-    imageMime,
-    hasImage ? 1 : 0,
-    contentHash,
-    now,
-    now
-  );
-
   if (hasImage && imageBytes) {
-    const insertImgStmt = env.DB.prepare(
-      `INSERT INTO item_images (item_id, mime, data) VALUES (?, ?, ?)`
-    ).bind(id, imageMime || "image/jpeg", imageBytes);
-    await env.DB.batch([insertItemStmt, insertImgStmt]);
-  } else {
-    await insertItemStmt.run();
+    await env.DB.prepare(
+      `INSERT INTO item_images (item_id, mime, byte_size, data) VALUES (?, ?, ?, ?)`
+    )
+      .bind(id, imageMime || "image/jpeg", imageBytes.byteLength, imageBytes)
+      .run();
   }
 
   console.log(
@@ -733,7 +953,7 @@ async function handleCollect(
     })
   );
 
-  ctx.waitUntil(runItemEnrichment(env, id));
+  ctx.waitUntil(runItemEnrichment(env, id, false));
 
   return jsonResponse(
     {
@@ -748,6 +968,8 @@ async function handleCollect(
         tags: normalizedTags,
         ai_summary: "",
         ai_ocr: "",
+        ai_status: "pending",
+        ai_attempts: 0,
         cover_url: "",
         has_image: hasImage,
         status: "unread",
@@ -800,7 +1022,6 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
      LIMIT ? OFFSET ?`
   ).bind(...params, limit + 1, offset);
 
-  // Skip full-table counts on pagination loads (offset > 0) to save 80% D1 row reads
   if (offset > 0) {
     const listRes = await listQuery.all();
     const rawRows = listRes.results as unknown as ItemRow[];
@@ -845,7 +1066,9 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
     has_image: Boolean(row.has_image),
   }));
 
-  const total = Number((totalRes.results[0] as { count?: number } | undefined)?.count ?? rows.length);
+  const total = Number(
+    (totalRes.results[0] as { count?: number } | undefined)?.count ?? rows.length
+  );
 
   const statusCounts: Record<string, number> = { unread: 0, archived: 0, all: 0 };
   for (const r of statusRes.results as Array<{ status: string; count: number }>) {
@@ -925,30 +1148,40 @@ async function handleGetCover(id: string, env: Env, ctx: ExecutionContext): Prom
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(row.cover_url, {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    const fetched = await safeFetch(
+      row.cover_url,
+      {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        },
       },
-    });
-    if (!res.ok || !res.body) {
+      3
+    );
+    if (!fetched || !fetched.response.ok || !fetched.response.body) {
+      await fetched?.response.body?.cancel();
+      return jsonResponse({ error: "Cover unavailable" }, 502);
+    }
+    const res = fetched.response;
+    const resBody = res.body;
+    if (!resBody) {
       return jsonResponse({ error: "Cover unavailable" }, 502);
     }
     const contentLength = Number(res.headers.get("content-length") || 0);
     if (contentLength > MAX_COVER_BYTES) {
-      await res.body.cancel();
+      await resBody.cancel();
       return jsonResponse({ error: "Cover image too large" }, 502);
     }
     const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (!contentType.startsWith("image/") || contentType === "image/svg+xml") {
-      await res.body.cancel();
+      await resBody.cancel();
       return jsonResponse({ error: "Cover is not a safe image" }, 502);
     }
 
-    const [clientStream, cacheStream] = res.body.tee();
+    const [clientStream, cacheStream] = resBody.tee();
     const cacheResponse = new Response(cacheStream, {
       headers: {
         "Content-Type": contentType,
@@ -973,10 +1206,28 @@ async function handleGetCover(id: string, env: Env, ctx: ExecutionContext): Prom
 }
 
 async function handleAnalyzeItem(id: string, env: Env): Promise<Response> {
-  await runItemEnrichment(env, id);
-  const updated = await env.DB.prepare(
-    `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE id = ?`
-  )
+  const result = await runItemEnrichment(env, id, true);
+  if (!result.found) {
+    return jsonResponse({ error: "Item not found" }, 404);
+  }
+  if (result.emptyContent) {
+    return jsonResponse(
+      {
+        error: "该链接受目标平台防爬限制未能读取正文，请先「编辑」补充标题或备注后再点 AI 分析",
+      },
+      422
+    );
+  }
+  if (!result.aiSucceeded) {
+    return jsonResponse(
+      {
+        error: "AI 分析暂未返回结果（可能今日免费额度已用完，系统将在次日自动补跑）",
+      },
+      503
+    );
+  }
+
+  const updated = await env.DB.prepare(`SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE id = ?`)
     .bind(id)
     .first<ItemRow>();
 
@@ -991,7 +1242,7 @@ async function handleAnalyzeItem(id: string, env: Env): Promise<Response> {
 }
 
 async function handleUpdateItem(id: string, request: Request, env: Env): Promise<Response> {
-  const body = (await request.json()) as Record<string, unknown>;
+  const body = await readJsonBody(request);
   const updates: string[] = [];
   const params: unknown[] = [];
 
@@ -1000,12 +1251,16 @@ async function handleUpdateItem(id: string, request: Request, env: Env): Promise
     params.push(body.status);
   }
   if (typeof body.title === "string") {
+    const trimmedTitle = body.title.trim().slice(0, 300);
+    if (!trimmedTitle) {
+      return jsonResponse({ error: "标题不能为空" }, 400);
+    }
     updates.push("title = ?");
-    params.push(body.title.trim());
+    params.push(trimmedTitle);
   }
   if (typeof body.note === "string") {
     updates.push("note = ?");
-    params.push(body.note.trim());
+    params.push(body.note.trim().slice(0, 10_000));
   }
   if (typeof body.tags === "string") {
     updates.push("tags = ?");
@@ -1032,7 +1287,7 @@ async function handleUpdateItem(id: string, request: Request, env: Env): Promise
 }
 
 async function handleBatchAction(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = await readJsonBody(request);
   const action = body.action;
   const platform = typeof body.platform === "string" ? body.platform : "all";
   const tag = typeof body.tag === "string" ? body.tag.trim() : "";
@@ -1094,13 +1349,11 @@ async function handleDeleteItem(id: string, env: Env): Promise<Response> {
 }
 
 function getClientIp(request: Request): string {
-  return (request.headers.get("CF-Connecting-IP") || "local").trim().slice(0, 64);
+  return normalizeClientIp(request.headers.get("CF-Connecting-IP"));
 }
 
 async function getIpLockRemainingSeconds(env: Env, ip: string, now: number): Promise<number> {
-  const row = await env.DB.prepare(
-    "SELECT locked_until FROM login_attempts WHERE ip = ?"
-  )
+  const row = await env.DB.prepare("SELECT locked_until FROM login_attempts WHERE ip = ?")
     .bind(ip)
     .first<{ locked_until: number }>();
   if (!row || row.locked_until <= now) return 0;
@@ -1133,7 +1386,6 @@ async function recordIpAuthFailure(
     .bind(ip, now, MAX_LOGIN_FAILURES, LOGIN_LOCK_MS)
     .first<{ fail_count: number; locked_until: number }>();
 
-  // Opportunistically prune stale records older than 24h
   ctx.waitUntil(
     env.DB.prepare("DELETE FROM login_attempts WHERE updated_at < ?")
       .bind(now - 24 * 60 * 60 * 1000)
@@ -1141,7 +1393,9 @@ async function recordIpAuthFailure(
   );
 
   const locked = Boolean(row && row.locked_until > now);
-  const remainingAttempts = locked ? 0 : Math.max(0, MAX_LOGIN_FAILURES - Number(row?.fail_count ?? 1));
+  const remainingAttempts = locked
+    ? 0
+    : Math.max(0, MAX_LOGIN_FAILURES - Number(row?.fail_count ?? 1));
   return { locked, remainingAttempts };
 }
 
@@ -1149,7 +1403,36 @@ async function clearIpAuthFailures(env: Env, ip: string): Promise<void> {
   await env.DB.prepare("DELETE FROM login_attempts WHERE ip = ?").bind(ip).run();
 }
 
+async function retryPendingAiItems(env: Env): Promise<void> {
+  const pending = await env.DB.prepare(
+    `SELECT id FROM items
+     WHERE ai_status = 'pending' AND ai_attempts < ?
+     ORDER BY created_at DESC
+     LIMIT ?`
+  )
+    .bind(MAX_AI_ATTEMPTS, CRON_AI_BATCH_LIMIT)
+    .all<{ id: string }>();
+
+  for (const row of pending.results) {
+    try {
+      await runItemEnrichment(env, row.id, false);
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          message: "cron_ai_retry_error",
+          id: row.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+    }
+  }
+}
+
 export default {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(retryPendingAiItems(env));
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
@@ -1180,19 +1463,19 @@ export default {
         if (!isSameOriginMutation(request, url)) {
           return jsonResponse({ error: "Forbidden" }, 403);
         }
-        const existingHash = await getSetting(env, "login_password_hash");
-        if (existingHash) {
-          return jsonResponse({ error: "系统已完成初始化，请直接登录" }, 409);
-        }
 
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const body = await readJsonBody(request);
         const password = typeof body.password === "string" ? body.password.trim() : "";
         if (password.length < 6) {
           return jsonResponse({ error: "登录密码长度至少需要 6 位" }, 400);
         }
 
         const hash = await hashPassword(password);
-        await setSetting(env, "login_password_hash", hash);
+        const inserted = await insertSettingIfAbsent(env, "login_password_hash", hash);
+        if (!inserted) {
+          return jsonResponse({ error: "系统已完成初始化，请直接登录" }, 409);
+        }
+
         const [sessionSecret, apiToken] = await Promise.all([
           getOrCreateSessionSecret(env),
           getOrCreateApiToken(env),
@@ -1222,7 +1505,7 @@ export default {
           );
         }
 
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const body = await readJsonBody(request);
         const password = typeof body.password === "string" ? body.password.trim() : "";
         if (!password) {
           return jsonResponse({ error: "请输入访问密码" }, 400);
@@ -1256,7 +1539,6 @@ export default {
         });
       }
 
-      // POST /api/collect accepts either Web session OR scoped shortcut API_TOKEN
       if (url.pathname === "/api/collect" && request.method === "POST") {
         const canCollect = await isCollectAuthorized(request, url, env);
         if (!canCollect) {
@@ -1265,7 +1547,6 @@ export default {
         return await handleCollect(request, env, ctx);
       }
 
-      // All other management/read endpoints require an authenticated Web session (API_TOKEN is NOT allowed)
       const isAuthed = await isSessionAuthorized(request, url, env);
       if (!isAuthed) {
         return jsonResponse({ error: "Unauthorized" }, 401);
@@ -1282,7 +1563,7 @@ export default {
             item_count: number;
           }>(),
           env.DB.prepare(
-            "SELECT COUNT(*) AS image_count, COALESCE(SUM(LENGTH(data)), 0) AS image_bytes FROM item_images"
+            "SELECT COUNT(*) AS image_count, COALESCE(SUM(byte_size), 0) AS image_bytes FROM item_images"
           ).first<{ image_count: number; image_bytes: number }>(),
         ]);
         return jsonResponse({
@@ -1297,11 +1578,10 @@ export default {
       }
 
       if (url.pathname === "/api/settings" && request.method === "PATCH") {
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const body = await readJsonBody(request);
         let changed = false;
         let newCookieHeader: string | undefined;
 
-        // Verify new_password first before mutating anything
         if (typeof body.new_password === "string") {
           const currentPassword =
             typeof body.current_password === "string" ? body.current_password.trim() : "";
@@ -1377,31 +1657,35 @@ export default {
 
       const imageMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/image$/);
       if (imageMatch && request.method === "GET") {
-        return await handleGetImage(imageMatch[1], env);
+        return await handleGetImage(decodeRouteId(imageMatch[1]), env);
       }
 
       const coverMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/cover$/);
       if (coverMatch && request.method === "GET") {
-        return await handleGetCover(coverMatch[1], env, ctx);
+        return await handleGetCover(decodeRouteId(coverMatch[1]), env, ctx);
       }
 
       const analyzeMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/analyze$/);
       if (analyzeMatch && request.method === "POST") {
-        return await handleAnalyzeItem(analyzeMatch[1], env);
+        return await handleAnalyzeItem(decodeRouteId(analyzeMatch[1]), env);
       }
 
       const itemMatch = url.pathname.match(/^\/api\/items\/([^/]+)$/);
       if (itemMatch) {
+        const itemId = decodeRouteId(itemMatch[1]);
         if (request.method === "PATCH") {
-          return await handleUpdateItem(itemMatch[1], request, env);
+          return await handleUpdateItem(itemId, request, env);
         }
         if (request.method === "DELETE") {
-          return await handleDeleteItem(itemMatch[1], env);
+          return await handleDeleteItem(itemId, env);
         }
       }
 
       return jsonResponse({ error: "Not found" }, 404);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        return jsonResponse({ error: "请求内容过大" }, 413);
+      }
       const message = error instanceof Error ? error.message : String(error);
       console.error(
         JSON.stringify({

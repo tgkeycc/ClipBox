@@ -16,44 +16,137 @@ export interface ParsedShare {
   platform: Platform;
 }
 
-const URL_REGEX = /https?:\/\/[^\s"'<>\]）】]+/i;
+const URL_REGEX = /https?:\/\/[^\s"'<>\]）（“”‘’「」『』《》【】]+/i;
+
+const SHORT_LINK_HOSTS = new Set([
+  "xhslink.com",
+  "b23.tv",
+  "v.douyin.com",
+  "iesdouyin.com",
+  "t.co",
+  "dwz.cn",
+  "url.cn",
+]);
 
 function cleanUrl(raw: string): string {
   // Trim trailing punctuation commonly attached by Chinese share templates
-  return raw.replace(/[，。！？；：、,.!?;:）】\]]+$/g, "").trim();
+  return raw.replace(/[，。！？；：、,.!?;:）】\]”’」』》]+$/g, "").trim();
 }
 
-function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+export function isBlockedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (
     !host ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host.startsWith("fe80:") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd")
+    host.endsWith(".internal")
   ) {
     return true;
   }
 
-  // Check IPv4 private / loopback / link-local ranges
+  // IPv6 private / loopback / IPv4-mapped / link-local / ULA / multicast / NAT64 / 6to4 / doc ranges
+  if (host.includes(":")) {
+    if (
+      host === "::" ||
+      host === "::1" ||
+      host.startsWith("::ffff:") ||
+      /^fe[89ab][0-9a-f]:/.test(host) ||
+      /^f[cd][0-9a-f]{2}:/.test(host) ||
+      host.startsWith("ff") ||
+      host === "2001:db8" ||
+      host.startsWith("2001:db8:") ||
+      host.startsWith("2002:") ||
+      host.startsWith("64:ff9b:") ||
+      host.startsWith("100::")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // Check IPv4 private / loopback / link-local / CGNAT / benchmarking / multicast / reserved ranges
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const [, a, b] = ipv4Match.map(Number);
+    const [, a, b, c] = ipv4Match.map(Number);
     if (
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
       (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127)
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
+      a >= 224
     ) {
       return true;
     }
+  }
+  return false;
+}
+
+export function normalizeClientIp(rawIp: string | null | undefined): string {
+  const ip = (rawIp || "").trim().toLowerCase();
+  if (!ip) return "local";
+
+  // Unwrap IPv4-mapped IPv6 e.g. ::ffff:1.2.3.4
+  if (ip.startsWith("::ffff:") && ip.includes(".")) {
+    return ip.slice(7).slice(0, 64);
+  }
+
+  // Plain IPv4
+  if (!ip.includes(":")) {
+    return ip.slice(0, 64);
+  }
+
+  // Normalize IPv6 to /64 subnet prefix (first 4 hextets) so rotating /64 addresses cannot bypass rate limits
+  const zoneStripped = ip.split("%")[0];
+  const halves = zoneStripped.split("::");
+  if (halves.length > 2) return zoneStripped.slice(0, 64);
+
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+
+  // Handle trailing dotted IPv4 in last group if present
+  if (right.length > 0 && right[right.length - 1].includes(".")) {
+    right.pop();
+    right.push("0", "0");
+  } else if (halves.length === 1 && left.length > 0 && left[left.length - 1].includes(".")) {
+    left.pop();
+    left.push("0", "0");
+  }
+
+  const missing = Math.max(0, 8 - (left.length + right.length));
+  const full = [
+    ...left,
+    ...Array.from({ length: missing }, () => "0"),
+    ...right,
+  ].slice(0, 8);
+
+  if (full.length < 4) return zoneStripped.slice(0, 64);
+  const prefix64 = full
+    .slice(0, 4)
+    .map((h) => h.padStart(4, "0"))
+    .join(":");
+  return `${prefix64}::/64`;
+}
+
+export function isHeicBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    return (
+      brand === "heic" ||
+      brand === "heix" ||
+      brand === "hevc" ||
+      brand === "hevx" ||
+      brand === "mif1" ||
+      brand === "msf1"
+    );
   }
   return false;
 }
@@ -115,7 +208,7 @@ export function detectImageMimeFromBytes(bytes: Uint8Array): string | null {
 export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = cleanUrl(raw);
-  if (!cleaned) return null;
+  if (!cleaned || cleaned.length > 2048) return null;
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -130,6 +223,105 @@ export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
+/**
+ * Follows HTTP redirects manually while validating every hop against SSRF (isBlockedHost)
+ * and http/https protocol rules.
+ */
+export async function safeFetch(
+  initialUrl: string,
+  init: RequestInit & { signal?: AbortSignal },
+  maxRedirects = 3
+): Promise<{ response: Response; finalUrl: string } | null> {
+  let currentUrl = sanitizeHttpUrl(initialUrl);
+  if (!currentUrl) return null;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const res = await fetch(currentUrl, {
+      ...init,
+      redirect: "manual",
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      await res.body?.cancel();
+      if (!location || hop === maxRedirects) {
+        return null;
+      }
+      let nextCandidate: string;
+      try {
+        nextCandidate = new URL(location, currentUrl).toString();
+      } catch {
+        return null;
+      }
+      const safeNext = sanitizeHttpUrl(nextCandidate);
+      if (!safeNext) {
+        return null;
+      }
+      currentUrl = safeNext;
+      continue;
+    }
+
+    return { response: res, finalUrl: currentUrl };
+  }
+
+  return null;
+}
+
+/**
+ * Fast, header-only expansion for known short-link hosts (xhslink.com, b23.tv, v.douyin.com, t.co)
+ * without downloading the target HTML body. Falls back to original URL on timeout or block.
+ */
+export async function expandShortUrl(url: string): Promise<string> {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+  if (!SHORT_LINK_HOSTS.has(host)) {
+    return url;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
+  let currentUrl = url;
+
+  try {
+    for (let hop = 0; hop < 3; hop++) {
+      const res = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+          Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+        },
+      });
+      await res.body?.cancel();
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) break;
+        const candidate = new URL(loc, currentUrl).toString();
+        const safeNext = sanitizeHttpUrl(candidate);
+        if (!safeNext) break;
+        currentUrl = safeNext;
+        const nextHost = new URL(currentUrl).hostname.toLowerCase().replace(/^www\./, "");
+        if (!SHORT_LINK_HOSTS.has(nextHost)) {
+          break;
+        }
+        continue;
+      }
+      break;
+    }
+    return currentUrl;
+  } catch {
+    return currentUrl;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 const TRACKING_PARAMS = new Set([
   "fbclid",
   "gclid",
@@ -138,37 +330,83 @@ const TRACKING_PARAMS = new Set([
   "mc_eid",
   "xsec_token",
   "xsec_source",
+  "exsource",
   "share_source",
   "app_platform",
   "app_version",
   "share_from_user_hidden",
   "xhsshare",
+  "apptime",
+  "shareredid",
+  "author_share",
   "spm_id_from",
+  "spmid",
+  "from_spmid",
+  "share_from",
+  "buvid",
+  "bbid",
+  "is_story_h5",
+  "plat_id",
   "vd_source",
   "share_medium",
   "share_plat",
   "share_tag",
+  "share_session_id",
+  "unique_k",
   "from",
   "isappinstalled",
   "chksm",
   "scene",
+  "iid",
+  "did",
+  "u_code",
+  "from_ssr",
+  "from_aid",
+  "share_app_name",
 ]);
 
+const TRACKING_PARAMS_LOWER = new Set(Array.from(TRACKING_PARAMS, (p) => p.toLowerCase()));
 const X_TRACKING_PARAMS = new Set(["s", "t", "a"]);
+const VIDEO_SHORTLINK_TRACKING_PARAMS = new Set(["timestamp", "ts", "_d", "sec_uid", "up_id", "mid"]);
 
 export function normalizeUrlForDedup(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
     u.hash = "";
-    const host = u.hostname.toLowerCase();
-    const isXHost = host === "x.com" || host.endsWith(".x.com") || host.includes("twitter.com");
+    let host = u.hostname.toLowerCase();
+    let pathname = u.pathname.replace(/\/+$/, "") || "/";
+
+    if (
+      host === "twitter.com" ||
+      host === "www.twitter.com" ||
+      host === "mobile.twitter.com" ||
+      host === "www.x.com" ||
+      host === "mobile.x.com" ||
+      host === "fxtwitter.com" ||
+      host === "vxtwitter.com"
+    ) {
+      host = "x.com";
+    } else if (host === "www.iesdouyin.com" || host === "iesdouyin.com") {
+      const m = pathname.match(/^\/share\/(video|note)\/(\d+)/);
+      if (m) {
+        host = "www.douyin.com";
+        pathname = `/${m[1]}/${m[2]}`;
+      }
+    } else if (host.endsWith("xiaohongshu.com")) {
+      pathname = pathname.replace(/^\/discovery\/item\//, "/explore/");
+    }
+
+    const isXHost = host === "x.com" || host.endsWith(".x.com");
+    const isBiliOrDouyin = host.includes("bilibili.com") || host.includes("douyin.com");
+
     const kept: Array<[string, string]> = [];
     for (const [k, v] of u.searchParams.entries()) {
       const lower = k.toLowerCase();
       if (
         lower.startsWith("utm_") ||
-        TRACKING_PARAMS.has(lower) ||
-        (isXHost && X_TRACKING_PARAMS.has(lower))
+        TRACKING_PARAMS_LOWER.has(lower) ||
+        (isXHost && X_TRACKING_PARAMS.has(lower)) ||
+        (isBiliOrDouyin && VIDEO_SHORTLINK_TRACKING_PARAMS.has(lower))
       ) {
         continue;
       }
@@ -176,7 +414,6 @@ export function normalizeUrlForDedup(rawUrl: string): string {
     }
     kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
     const search = kept.length ? `?${new URLSearchParams(kept).toString()}` : "";
-    const pathname = u.pathname.replace(/\/+$/, "") || "/";
     return `${u.protocol}//${host}${pathname}${search}`;
   } catch {
     return rawUrl.trim();
@@ -253,7 +490,8 @@ export function parseShareInput(input: {
 
   let remainder = rawText;
   if (extractedUrl && remainder) {
-    remainder = cleanShareNoise(remainder.replace(extractedUrl, "").trim());
+    const rawMatch = rawText.match(URL_REGEX)?.[0] ?? extractedUrl;
+    remainder = cleanShareNoise(remainder.replace(rawMatch, "").trim());
   }
 
   let title = (input.title ?? "").trim();
@@ -287,19 +525,27 @@ export function parseShareInput(input: {
 
   return {
     url: extractedUrl,
-    title,
-    note,
+    title: title.slice(0, 300),
+    note: note.slice(0, 10_000),
     platform,
   };
 }
 
 function decodeHtmlEntities(str: string): string {
   return str
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const cp = Number(dec);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (m, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#39;|&apos;/g, "'")
     .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -318,10 +564,8 @@ function resolveCoverUrl(raw: string | undefined | null, baseUrl: string): strin
   const cleaned = decodeHtmlEntities(raw).trim();
   if (!cleaned || cleaned.startsWith("data:")) return "";
   try {
-    const resolved = new URL(cleaned, baseUrl);
-    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return "";
-    if (isBlockedHost(resolved.hostname)) return "";
-    return resolved.toString();
+    const resolved = new URL(cleaned, baseUrl).toString();
+    return sanitizeHttpUrl(resolved) ?? "";
   } catch {
     return "";
   }
@@ -347,6 +591,8 @@ async function fetchTweetMetadata(url: string): Promise<PageMetadata | null> {
   if (!match) return null;
 
   const [, user, tweetId] = match;
+  if (!/^[A-Za-z0-9_]{1,30}$/.test(user)) return null;
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 4500);
 
@@ -405,12 +651,26 @@ async function fetchTweetMetadata(url: string): Promise<PageMetadata | null> {
   }
 }
 
+function isBlockedPageTitle(title: string): boolean {
+  const lower = title.trim().toLowerCase();
+  return (
+    lower === "just a moment..." ||
+    lower.startsWith("attention required!") ||
+    lower === "access denied" ||
+    lower === "403 forbidden" ||
+    lower === "安全验证" ||
+    lower.endsWith("- 安全验证") ||
+    lower === "验证码拦截"
+  );
+}
+
 function isBlockedPageText(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes("javascript is not available") ||
     lower.includes("please enable javascript") ||
-    lower.includes("javascript is disabled in this browser")
+    lower.includes("javascript is disabled in this browser") ||
+    lower.includes("enable javascript and cookies to continue")
   );
 }
 
@@ -424,29 +684,38 @@ export async function fetchPageMetadata(url: string): Promise<PageMetadata> {
   const timeout = setTimeout(() => controller.abort(), 4500);
 
   try {
-    const response = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
+    const fetched = await safeFetch(
+      url,
+      {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+        },
       },
-    });
+      3
+    );
 
-    if (!response.ok || !response.body) {
+    if (!fetched || !fetched.response.ok || !fetched.response.body) {
+      await fetched?.response.body?.cancel();
       return { title: null, excerpt: "", coverUrl: "" };
     }
 
+    const { response, finalUrl } = fetched;
+    const resBody = response.body;
+    if (!resBody) {
+      return { title: null, excerpt: "", coverUrl: "" };
+    }
     const contentType = response.headers.get("content-type") ?? "";
     if (!contentType.toLowerCase().includes("text/html")) {
-      await response.body.cancel();
+      await resBody.cancel();
       return { title: null, excerpt: "", coverUrl: "" };
     }
 
     // Bounded stream read (at most 96 KB) to avoid buffering huge HTML pages
-    const reader = response.body.getReader();
+    const reader = resBody.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: false });
     let html = "";
     let totalBytes = 0;
@@ -476,9 +745,15 @@ export async function fetchPageMetadata(url: string): Promise<PageMetadata> {
       }
     }
 
+    if (title && isBlockedPageTitle(title)) {
+      return { title: null, excerpt: "", coverUrl: "" };
+    }
+
     const descMatch =
       html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ??
-      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:description["']/i) ??
+      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ??
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i);
     const metaDesc = descMatch?.[1] ? decodeHtmlEntities(descMatch[1]) : "";
     const coverMatch =
       html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
@@ -486,7 +761,7 @@ export async function fetchPageMetadata(url: string): Promise<PageMetadata> {
       html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i) ??
       html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']/i) ??
       html.match(/var\s+msg_cdn_url\s*=\s*["']([^"']+)["']/i);
-    const coverUrl = resolveCoverUrl(coverMatch?.[1], response.url || url);
+    const coverUrl = resolveCoverUrl(coverMatch?.[1], finalUrl);
 
     const bodyExcerpt = extractPlainTextExcerpt(html);
     const combined = [metaDesc, bodyExcerpt].filter(Boolean).join("\n").slice(0, 2400);

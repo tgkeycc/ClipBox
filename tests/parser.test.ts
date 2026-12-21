@@ -3,15 +3,21 @@ import { describe, it } from "node:test";
 import {
   detectImageMimeFromBytes,
   detectPlatform,
+  isBlockedHost,
+  isHeicBytes,
+  normalizeClientIp,
   normalizeUrlForDedup,
   parseShareInput,
   sanitizeHttpUrl,
 } from "../src/parser.ts";
 
-describe("sanitizeHttpUrl", () => {
-  it("allows public http and https URLs", () => {
+describe("sanitizeHttpUrl & isBlockedHost", () => {
+  it("allows public http and https URLs (including domains starting with fc/fd)", () => {
     assert.equal(sanitizeHttpUrl("https://example.com/path?a=1"), "https://example.com/path?a=1");
     assert.equal(sanitizeHttpUrl("http://example.com。"), "http://example.com/");
+    assert.equal(sanitizeHttpUrl("https://fda.gov/news"), "https://fda.gov/news");
+    assert.equal(sanitizeHttpUrl("https://fcc.gov/reports"), "https://fcc.gov/reports");
+    assert.equal(isBlockedHost("2606:4700:4700::1111"), false);
   });
 
   it("rejects javascript:, data:, and non-http schemes", () => {
@@ -20,14 +26,55 @@ describe("sanitizeHttpUrl", () => {
     assert.equal(sanitizeHttpUrl("ftp://example.com/file"), null);
   });
 
-  it("rejects localhost, loopback, private IPs, and cloud metadata SSRF targets", () => {
+  it("rejects localhost, loopback, decimal/IPv6-mapped IPs, private IPs, and SSRF targets", () => {
     assert.equal(sanitizeHttpUrl("http://localhost:8080/admin"), null);
     assert.equal(sanitizeHttpUrl("http://127.0.0.1/secret"), null);
+    assert.equal(sanitizeHttpUrl("http://2130706433/secret"), null);
+    assert.equal(sanitizeHttpUrl("http://[::ffff:127.0.0.1]/secret"), null);
+    assert.equal(sanitizeHttpUrl("http://[0:0:0:0:0:ffff:127.0.0.1]/secret"), null);
     assert.equal(sanitizeHttpUrl("http://169.254.169.254/latest/meta-data"), null);
     assert.equal(sanitizeHttpUrl("http://192.168.1.1/router"), null);
     assert.equal(sanitizeHttpUrl("http://10.0.0.5/internal"), null);
     assert.equal(sanitizeHttpUrl("http://172.20.0.1/internal"), null);
+    assert.equal(sanitizeHttpUrl("http://100.64.0.1/cgnat"), null);
     assert.equal(sanitizeHttpUrl("http://[::1]/loopback"), null);
+    assert.equal(sanitizeHttpUrl("http://[fd00::1]/ula"), null);
+    assert.equal(sanitizeHttpUrl("http://[fc00::1]/ula"), null);
+    assert.equal(sanitizeHttpUrl("http://[fe80::1]/linklocal"), null);
+  });
+});
+
+describe("normalizeClientIp", () => {
+  it("preserves IPv4 and unwraps IPv4-mapped IPv6", () => {
+    assert.equal(normalizeClientIp("203.0.113.42"), "203.0.113.42");
+    assert.equal(normalizeClientIp("::ffff:203.0.113.42"), "203.0.113.42");
+    assert.equal(normalizeClientIp(null), "local");
+  });
+
+  it("normalizes different IPv6 addresses in the same /64 subnet to the same key", () => {
+    const a = normalizeClientIp("2408:8207:1890:23a0::1");
+    const b = normalizeClientIp("2408:8207:1890:23a0:dead:beef:cafe:9999");
+    const c = normalizeClientIp("2408:08207:1890:23a0:1111:2222:3333:4444");
+    assert.equal(a, "2408:8207:1890:23a0::/64");
+    assert.equal(b, "2408:8207:1890:23a0::/64");
+    assert.equal(
+      normalizeClientIp("2408:8207:1890:03a0:1111:2222:3333:4444"),
+      "2408:8207:1890:03a0::/64"
+    );
+    assert.notEqual(c, a);
+  });
+});
+
+describe("isHeicBytes", () => {
+  it("identifies iPhone HEIC/HEIF magic headers without false-flagging JPEG/AVIF/MP4", () => {
+    assert.equal(isHeicBytes(new TextEncoder().encode("xxxxftypheic")), true);
+    assert.equal(isHeicBytes(new TextEncoder().encode("xxxxftypmif1")), true);
+    assert.equal(isHeicBytes(new TextEncoder().encode("xxxxftypavif")), false);
+    assert.equal(isHeicBytes(new TextEncoder().encode("xxxxftypmp42")), false);
+    assert.equal(
+      isHeicBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])),
+      false
+    );
   });
 });
 
@@ -107,15 +154,24 @@ describe("parseShareInput", () => {
 });
 
 describe("normalizeUrlForDedup", () => {
-  it("strips tracking params, hash, and trailing slash", () => {
+  it("strips tracking params, canonicalizes XHS/Douyin/X paths, hash, and trailing slash", () => {
     const a = normalizeUrlForDedup(
       "https://www.xiaohongshu.com/discovery/item/123/?xsec_token=aaa&share_source=ios&utm_source=wechat#top"
     );
     const b = normalizeUrlForDedup(
-      "https://WWW.XIAOHONGSHU.COM/discovery/item/123?xsec_token=bbb&utm_medium=share"
+      "https://WWW.XIAOHONGSHU.COM/explore/123?xsec_token=bbb&utm_medium=share"
     );
     assert.equal(a, b);
-    assert.equal(a, "https://www.xiaohongshu.com/discovery/item/123");
+    assert.equal(a, "https://www.xiaohongshu.com/explore/123");
+
+    assert.equal(
+      normalizeUrlForDedup("https://www.iesdouyin.com/share/video/7300001/?iid=1&timestamp=99"),
+      normalizeUrlForDedup("https://www.douyin.com/video/7300001?vd_source=abc")
+    );
+    assert.equal(
+      normalizeUrlForDedup("https://twitter.com/user/status/42?s=20&t=xyz"),
+      normalizeUrlForDedup("https://x.com/user/status/42?a=foo")
+    );
   });
 
   it("preserves meaningful query params in canonical order", () => {

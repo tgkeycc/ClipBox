@@ -834,8 +834,9 @@ dialog.guide-modal {
 
 .toast {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  inset: auto 20px 20px auto;
+  margin: 0;
+  border: 0;
   background: var(--text);
   color: var(--bg);
   padding: 10px 16px;
@@ -967,9 +968,8 @@ dialog.guide-modal {
   }
 
   .toast {
-    left: 16px;
-    right: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom));
+    inset: auto 16px calc(16px + env(safe-area-inset-bottom)) 16px;
+    width: auto;
     text-align: center;
   }
 }

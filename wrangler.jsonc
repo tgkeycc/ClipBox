@@ -5,6 +5,9 @@
   "compatibility_date": "2026-12-21",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "triggers": {
+    "crons": ["15 0 * * *"]
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

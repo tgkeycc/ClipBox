@@ -30,6 +30,7 @@ const state = {
   offset: 0,
   hasMore: false,
   loadingMore: false,
+  loadSeq: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -42,10 +43,20 @@ function showToast(msg) {
   const el = $("toast");
   el.textContent = msg;
   el.hidden = false;
+  if (typeof el.showPopover === "function") {
+    try {
+      el.showPopover();
+    } catch {}
+  }
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => {
+    if (typeof el.hidePopover === "function") {
+      try {
+        el.hidePopover();
+      } catch {}
+    }
     el.hidden = true;
-  }, 2600);
+  }, 2800);
 }
 
 // Fallback for browsers without <dialog closedby="any"> support (e.g. Safari)
@@ -102,21 +113,52 @@ async function copyText(text, successMsg) {
   }
 }
 
+const WEB_SAFE_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+]);
+
 async function compressImageFile(file) {
-  if (file.size <= 250 * 1024) return file;
-  const bitmap = await createImageBitmap(file);
-  const maxW = 1080;
-  const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.65));
-  if (blob && blob.size > 850 * 1024) {
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.5));
+  if (file.size <= 180 * 1024 && WEB_SAFE_IMAGE_TYPES.has(file.type)) {
+    return file;
   }
-  return new File([blob], "screenshot.jpg", { type: "image/jpeg" });
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    if (/heic|heif/i.test(file.type || file.name || "")) {
+      throw new Error("当前浏览器无法直接解码 HEIC 原图，请先转换为 JPEG/PNG 再上传");
+    }
+    return file;
+  }
+  try {
+    const renderAtWidth = async (maxW, quality) => {
+      const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    };
+
+    let blob = await renderAtWidth(1080, 0.6);
+    if (blob && blob.size > 480 * 1024) {
+      blob = await renderAtWidth(1080, 0.45);
+    }
+    if (blob && blob.size > 480 * 1024) {
+      const ratio = Math.min(0.75, Math.sqrt((450 * 1024) / blob.size));
+      const smallerWidth = Math.max(540, Math.round(1080 * ratio));
+      blob = await renderAtWidth(smallerWidth, 0.45);
+    }
+    if (!blob) return file;
+    return new File([blob], "screenshot.jpg", { type: "image/jpeg" });
+  } finally {
+    bitmap.close?.();
+  }
 }
 
 function openDrawer() {
@@ -349,9 +391,21 @@ function createCardElement(item) {
   editBtn.addEventListener("click", () => openEditModal(item));
   actions.append(editBtn);
 
+  const getAiBtnLabel = () => {
+    if (item.ai_summary || item.ai_ocr) return "✨ AI 重新分析";
+    if (item.ai_status === "failed") return "⚠️ AI 重试";
+    if (item.ai_status === "pending" && Number(item.ai_attempts || 0) > 0) return "↻ AI 待重试";
+    return "✨ AI 分析";
+  };
+
   const aiBtn = document.createElement("button");
   aiBtn.className = "btn btn-ghost small-btn";
-  aiBtn.textContent = item.ai_summary || item.ai_ocr ? "✨ AI 重新分析" : "✨ AI 分析";
+  aiBtn.textContent = getAiBtnLabel();
+  if (!item.ai_summary && !item.ai_ocr && item.ai_status === "failed") {
+    aiBtn.title = "自动 AI 分析多次未完成，点击手动重试";
+  } else if (!item.ai_summary && !item.ai_ocr && Number(item.ai_attempts || 0) > 0) {
+    aiBtn.title = "将在每日额度重置后自动补跑，也可点击立即重试";
+  }
   aiBtn.addEventListener("click", async () => {
     aiBtn.disabled = true;
     aiBtn.textContent = "分析中…";
@@ -364,7 +418,7 @@ function createCardElement(item) {
     } catch (err) {
       showToast(err.message);
       aiBtn.disabled = false;
-      aiBtn.textContent = item.ai_summary || item.ai_ocr ? "✨ AI 重新分析" : "✨ AI 分析";
+      aiBtn.textContent = getAiBtnLabel();
     }
   });
   actions.append(aiBtn);
@@ -374,13 +428,19 @@ function createCardElement(item) {
   const nextStatus = item.status === "unread" ? "archived" : "unread";
   toggleBtn.textContent = item.status === "unread" ? "标为已读" : "标为未读";
   toggleBtn.addEventListener("click", async () => {
-    await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    showToast(nextStatus === "archived" ? "已标为已读" : "已标为未读");
-    loadItems();
+    toggleBtn.disabled = true;
+    try {
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      showToast(nextStatus === "archived" ? "已标为已读" : "已标为未读");
+      loadItems();
+    } catch (err) {
+      toggleBtn.disabled = false;
+      showToast(err.message);
+    }
   });
   actions.append(toggleBtn);
 
@@ -389,9 +449,15 @@ function createCardElement(item) {
   delBtn.textContent = "删除";
   delBtn.addEventListener("click", async () => {
     if (!confirm("确定删除这条收藏吗？")) return;
-    await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-    showToast("已删除");
-    loadItems();
+    delBtn.disabled = true;
+    try {
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      showToast("已删除");
+      loadItems();
+    } catch (err) {
+      delBtn.disabled = false;
+      showToast(err.message);
+    }
   });
   actions.append(delBtn);
 
@@ -425,10 +491,12 @@ function renderItems(append = false, newItems = []) {
 async function loadItems(append = false) {
   if (append && (state.loadingMore || !state.hasMore)) return;
 
+  const seq = append ? state.loadSeq : ++state.loadSeq;
   if (append) {
     state.loadingMore = true;
     updateBatchButtons();
   } else {
+    state.loadingMore = false;
     state.offset = 0;
   }
 
@@ -443,6 +511,8 @@ async function loadItems(append = false) {
     if (state.q) params.set("q", state.q);
 
     const data = await apiFetch(`/api/items?${params.toString()}`);
+    if (seq !== state.loadSeq) return;
+
     const fetched = data.items || [];
     if (typeof data.total === "number") {
       state.total = data.total;
@@ -454,10 +524,14 @@ async function loadItems(append = false) {
     renderCounts(data.counts);
     renderItems(append, fetched);
   } catch (err) {
-    showToast(err.message);
+    if (seq === state.loadSeq) {
+      showToast(err.message);
+    }
   } finally {
-    state.loadingMore = false;
-    updateBatchButtons();
+    if (seq === state.loadSeq) {
+      state.loadingMore = false;
+      updateBatchButtons();
+    }
   }
 }
 
