@@ -623,7 +623,7 @@ function createCardElement(item) {
   delItem.type = "button";
   delItem.className = "menu-item menu-danger";
   delItem.setAttribute("role", "menuitem");
-  delItem.textContent = "🗑 删除收藏";
+  delItem.textContent = "🗑 删除";
   delItem.addEventListener("click", async () => {
     closeOpenCardMenu(false);
     const ok = await askConfirm({
