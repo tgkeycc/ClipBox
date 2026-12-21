@@ -31,9 +31,47 @@ const state = {
   hasMore: false,
   loadingMore: false,
   loadSeq: 0,
+  pollTimer: null,
+  pollRemaining: 0,
 };
 
 const $ = (id) => document.getElementById(id);
+let openCardMenuWrap = null;
+
+function closeOpenCardMenu(restoreFocus = false) {
+  if (!openCardMenuWrap) return;
+  const trigger = openCardMenuWrap.querySelector(".more-btn");
+  const dropdown = openCardMenuWrap.querySelector(".more-dropdown");
+  if (dropdown) dropdown.hidden = true;
+  if (trigger) {
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+  openCardMenuWrap = null;
+}
+
+function askConfirm({ title, description, confirmText = "确定", danger = false }) {
+  const dialog = $("confirmDialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(`${title}\n${description || ""}`));
+  }
+  $("confirmTitle").textContent = title;
+  $("confirmDesc").textContent = description || "";
+  const okBtn = $("confirmOkBtn");
+  okBtn.textContent = confirmText;
+  okBtn.classList.toggle("btn-danger-solid", Boolean(danger));
+  okBtn.classList.toggle("btn-primary", !danger);
+
+  return new Promise((resolve) => {
+    const onClose = () => {
+      const confirmed = dialog.returnValue === "confirm";
+      dialog.returnValue = "";
+      resolve(confirmed);
+    };
+    dialog.addEventListener("close", onClose, { once: true });
+    dialog.showModal();
+  });
+}
 
 function isSafeHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url.trim());
@@ -61,22 +99,30 @@ function showToast(msg) {
 
 // Fallback for browsers without <dialog closedby="any"> support (e.g. Safari)
 function setupDialogLightDismiss(dialog) {
+  if (!dialog) return;
   dialog.querySelectorAll("[data-close-dialog]").forEach((btn) => {
     btn.addEventListener("click", () => dialog.close());
   });
 
   if (!("closedBy" in HTMLDialogElement.prototype)) {
-    dialog.addEventListener("click", (event) => {
-      if (event.target !== dialog) return;
+    const isOutside = (event) => {
       const rect = dialog.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (!inside) {
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (event) => {
+      pressedOutside = event.target === dialog && isOutside(event);
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (pressedOutside && event.target === dialog && isOutside(event)) {
         dialog.close();
       }
+      pressedOutside = false;
     });
   }
 }
@@ -244,23 +290,89 @@ function openEditModal(item) {
   $("editDialog").showModal();
 }
 
+function syncSearchWrapState() {
+  const input = $("searchInput");
+  input?.closest(".search-wrap")?.classList.toggle("has-value", Boolean(input.value.trim()));
+}
+
+function clearAllFilters() {
+  state.platform = "all";
+  state.tag = "";
+  state.q = "";
+  document.querySelectorAll("[data-platform]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.platform === "all");
+  });
+  const input = $("searchInput");
+  if (input) input.value = "";
+  syncSearchWrapState();
+  loadItems();
+}
+
+function renderActiveFilterChips() {
+  const wrap = $("activeFilters");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+
+  const chips = [];
+  if (state.platform !== "all") {
+    chips.push({
+      label: `平台: ${PLATFORM_LABELS[state.platform] || state.platform}`,
+      clear: () => {
+        state.platform = "all";
+        document.querySelectorAll("[data-platform]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.platform === "all");
+        });
+        loadItems();
+      },
+    });
+  }
+  if (state.tag) {
+    chips.push({
+      label: `#${state.tag}`,
+      clear: () => {
+        state.tag = "";
+        loadItems();
+      },
+    });
+  }
+  if (state.q) {
+    chips.push({
+      label: `搜索: ${state.q}`,
+      clear: () => {
+        state.q = "";
+        const input = $("searchInput");
+        if (input) input.value = "";
+        syncSearchWrapState();
+        loadItems();
+      },
+    });
+  }
+
+  wrap.hidden = chips.length === 0;
+  for (const chip of chips) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "filter-chip";
+    btn.title = "点击移除该筛选条件";
+    btn.textContent = `${chip.label} ✕`;
+    btn.addEventListener("click", chip.clear);
+    wrap.append(btn);
+  }
+}
+
 function updateBatchButtons() {
   const hasItems = state.items.length > 0;
   $("batchReadBtn").hidden = !(state.status === "unread" && hasItems);
   $("batchClearBtn").hidden = !(state.status === "archived" && hasItems);
 
+  renderActiveFilterChips();
+
   const statusLabels = { unread: "未读", archived: "已读", all: "全部收藏" };
-  const parts = [statusLabels[state.status] || "未读"];
-  if (state.platform !== "all") {
-    parts.push(PLATFORM_LABELS[state.platform] || state.platform);
-  }
-  if (state.tag) {
-    parts.push(`#${state.tag}`);
-  }
   const totalCount = Math.max(state.total, state.items.length);
-  parts.push(`${totalCount} 条`);
   const summaryEl = $("listSummary");
-  if (summaryEl) summaryEl.textContent = parts.join(" · ");
+  if (summaryEl) {
+    summaryEl.textContent = `${statusLabels[state.status] || "未读"} · ${totalCount} 条`;
+  }
 
   const loadMoreWrap = $("loadMoreWrap");
   const loadMoreBtn = $("loadMoreBtn");
@@ -271,14 +383,37 @@ function updateBatchButtons() {
   }
 }
 
+function formatCompactUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.replace(/^www\./, "");
+    const path = u.pathname === "/" ? "" : u.pathname;
+    return `${host}${path}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function isFreshPendingAi(item) {
+  return (
+    !item.ai_summary &&
+    !item.ai_ocr &&
+    item.ai_status === "pending" &&
+    Number(item.ai_attempts || 0) === 0 &&
+    Date.now() - Number(item.created_at || 0) < 90_000
+  );
+}
+
 function createCardElement(item) {
   const card = document.createElement("article");
   card.className = "card";
+  card.dataset.itemId = item.id;
 
   const meta = document.createElement("div");
   meta.className = "card-meta";
   const badge = document.createElement("span");
   badge.className = "badge";
+  badge.dataset.platform = item.platform || "web";
   badge.textContent = PLATFORM_LABELS[item.platform] || item.platform;
   const time = document.createElement("time");
   time.textContent = formatTime(item.created_at);
@@ -304,8 +439,32 @@ function createCardElement(item) {
   if (safeUrl) {
     const urlEl = document.createElement("div");
     urlEl.className = "card-url";
-    urlEl.textContent = safeUrl;
+    urlEl.title = safeUrl;
+    urlEl.textContent = formatCompactUrl(safeUrl);
     card.append(urlEl);
+  }
+
+  if (item.has_image || item.cover_url) {
+    const imgUrl = item.has_image
+      ? `/api/items/${encodeURIComponent(item.id)}/image`
+      : `/api/items/${encodeURIComponent(item.id)}/cover`;
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "card-thumb-wrap";
+    const img = document.createElement("img");
+    img.className = "card-thumb";
+    img.src = imgUrl;
+    img.alt = item.title || "封面缩略图";
+    img.loading = "lazy";
+    img.addEventListener("error", () => thumbWrap.remove());
+    img.addEventListener("click", () => {
+      const lbImg = $("lightboxImg");
+      lbImg.removeAttribute("src");
+      $("lightboxTitle").textContent = item.title || "图片预览";
+      lbImg.src = imgUrl;
+      $("lightboxDialog").showModal();
+    });
+    thumbWrap.append(img);
+    card.append(thumbWrap);
   }
 
   if (item.ai_summary) {
@@ -316,33 +475,23 @@ function createCardElement(item) {
     aiText.textContent = `✨ ${item.ai_summary}`;
     aiBox.append(aiText);
     card.append(aiBox);
+  } else if (isFreshPendingAi(item)) {
+    const aiBox = document.createElement("div");
+    aiBox.className = "ai-box ai-pending";
+    const aiText = document.createElement("span");
+    aiText.className = "ai-text";
+    aiText.textContent = item.has_image
+      ? "✨ AI 正在识别截图文字与摘要…"
+      : "✨ AI 正在提取标题与摘要…";
+    aiBox.append(aiText);
+    card.append(aiBox);
   }
 
   if (item.note) {
     const noteEl = document.createElement("p");
     noteEl.className = "card-note";
-    noteEl.textContent = `📝 ${item.note}`;
+    noteEl.textContent = item.note;
     card.append(noteEl);
-  }
-
-  if (item.has_image || item.cover_url) {
-    const imgUrl = item.has_image
-      ? `/api/items/${encodeURIComponent(item.id)}/image`
-      : `/api/items/${encodeURIComponent(item.id)}/cover`;
-    const img = document.createElement("img");
-    img.className = "card-thumb";
-    img.src = imgUrl;
-    img.alt = item.title || "封面缩略图";
-    img.loading = "lazy";
-    img.addEventListener("error", () => img.remove());
-    img.addEventListener("click", () => {
-      const lbImg = $("lightboxImg");
-      lbImg.removeAttribute("src");
-      $("lightboxTitle").textContent = item.title || "图片预览";
-      lbImg.src = imgUrl;
-      $("lightboxDialog").showModal();
-    });
-    card.append(img);
   }
 
   if (item.ai_ocr) {
@@ -377,56 +526,11 @@ function createCardElement(item) {
   const actions = document.createElement("div");
   actions.className = "card-actions";
 
-  if (safeUrl) {
-    const copyBtn = document.createElement("button");
-    copyBtn.className = "btn btn-ghost small-btn";
-    copyBtn.textContent = "复制链接";
-    copyBtn.addEventListener("click", () => copyText(safeUrl, "已复制链接"));
-    actions.append(copyBtn);
-  }
-
-  const editBtn = document.createElement("button");
-  editBtn.className = "btn btn-ghost small-btn";
-  editBtn.textContent = "编辑";
-  editBtn.addEventListener("click", () => openEditModal(item));
-  actions.append(editBtn);
-
-  const getAiBtnLabel = () => {
-    if (item.ai_summary || item.ai_ocr) return "✨ AI 重新分析";
-    if (item.ai_status === "failed") return "⚠️ AI 重试";
-    if (item.ai_status === "pending" && Number(item.ai_attempts || 0) > 0) return "↻ AI 待重试";
-    return "✨ AI 分析";
-  };
-
-  const aiBtn = document.createElement("button");
-  aiBtn.className = "btn btn-ghost small-btn";
-  aiBtn.textContent = getAiBtnLabel();
-  if (!item.ai_summary && !item.ai_ocr && item.ai_status === "failed") {
-    aiBtn.title = "自动 AI 分析多次未完成，点击手动重试";
-  } else if (!item.ai_summary && !item.ai_ocr && Number(item.ai_attempts || 0) > 0) {
-    aiBtn.title = "将在每日额度重置后自动补跑，也可点击立即重试";
-  }
-  aiBtn.addEventListener("click", async () => {
-    aiBtn.disabled = true;
-    aiBtn.textContent = "分析中…";
-    try {
-      await apiFetch(`/api/items/${encodeURIComponent(item.id)}/analyze`, {
-        method: "POST",
-      });
-      showToast("AI 分析完成");
-      loadItems();
-    } catch (err) {
-      showToast(err.message);
-      aiBtn.disabled = false;
-      aiBtn.textContent = getAiBtnLabel();
-    }
-  });
-  actions.append(aiBtn);
-
   const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
   toggleBtn.className = "btn btn-ghost small-btn";
   const nextStatus = item.status === "unread" ? "archived" : "unread";
-  toggleBtn.textContent = item.status === "unread" ? "标为已读" : "标为未读";
+  toggleBtn.textContent = item.status === "unread" ? "✓ 标为已读" : "↩ 标为未读";
   toggleBtn.addEventListener("click", async () => {
     toggleBtn.disabled = true;
     try {
@@ -444,30 +548,181 @@ function createCardElement(item) {
   });
   actions.append(toggleBtn);
 
-  const delBtn = document.createElement("button");
-  delBtn.className = "btn btn-ghost small-btn btn-danger";
-  delBtn.textContent = "删除";
-  delBtn.addEventListener("click", async () => {
-    if (!confirm("确定删除这条收藏吗？")) return;
-    delBtn.disabled = true;
+  if (safeUrl) {
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-ghost small-btn";
+    copyBtn.textContent = "复制链接";
+    copyBtn.addEventListener("click", () => copyText(safeUrl, "已复制链接"));
+    actions.append(copyBtn);
+  }
+
+  const moreWrap = document.createElement("div");
+  moreWrap.className = "more-menu-wrap";
+
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "btn btn-ghost small-btn more-btn";
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.setAttribute("aria-label", "更多操作");
+  moreBtn.title = "更多操作";
+  moreBtn.textContent = "⋯";
+
+  const dropdown = document.createElement("div");
+  dropdown.className = "more-dropdown";
+  dropdown.setAttribute("role", "menu");
+  dropdown.hidden = true;
+
+  const editItem = document.createElement("button");
+  editItem.type = "button";
+  editItem.className = "menu-item";
+  editItem.setAttribute("role", "menuitem");
+  editItem.textContent = "✏️ 编辑信息";
+  editItem.addEventListener("click", () => {
+    closeOpenCardMenu(false);
+    openEditModal(item);
+  });
+
+  const getAiBtnLabel = () => {
+    if (item.ai_summary || item.ai_ocr) return "✨ AI 重新分析";
+    if (item.ai_status === "failed") return "⚠️ AI 重试";
+    if (item.ai_status === "pending" && Number(item.ai_attempts || 0) > 0) return "↻ AI 待重试";
+    return "✨ AI 分析";
+  };
+
+  const aiItem = document.createElement("button");
+  aiItem.type = "button";
+  aiItem.className = "menu-item";
+  aiItem.setAttribute("role", "menuitem");
+  aiItem.textContent = getAiBtnLabel();
+  aiItem.addEventListener("click", async () => {
+    closeOpenCardMenu(false);
+    moreBtn.disabled = true;
+    moreBtn.textContent = "…";
+    showToast("正在请求 AI 分析…");
+    try {
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}/analyze`, {
+        method: "POST",
+      });
+      showToast("AI 分析完成");
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+      moreBtn.disabled = false;
+      moreBtn.textContent = "⋯";
+      aiItem.textContent = getAiBtnLabel();
+    }
+  });
+
+  const sep = document.createElement("hr");
+  sep.className = "menu-sep";
+  sep.setAttribute("aria-hidden", "true");
+
+  const delItem = document.createElement("button");
+  delItem.type = "button";
+  delItem.className = "menu-item menu-danger";
+  delItem.setAttribute("role", "menuitem");
+  delItem.textContent = "🗑 删除收藏";
+  delItem.addEventListener("click", async () => {
+    closeOpenCardMenu(false);
+    const ok = await askConfirm({
+      title: "删除这条收藏？",
+      description: item.title ? `「${item.title.slice(0, 60)}」删除后无法恢复。` : "删除后无法恢复。",
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    moreBtn.disabled = true;
     try {
       await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
       showToast("已删除");
       loadItems();
     } catch (err) {
-      delBtn.disabled = false;
+      moreBtn.disabled = false;
       showToast(err.message);
     }
   });
-  actions.append(delBtn);
 
+  dropdown.append(editItem, aiItem, sep, delItem);
+
+  const openMenu = (focusFirst = false) => {
+    if (openCardMenuWrap && openCardMenuWrap !== moreWrap) {
+      closeOpenCardMenu(false);
+    }
+    dropdown.hidden = false;
+    moreBtn.setAttribute("aria-expanded", "true");
+    openCardMenuWrap = moreWrap;
+    if (focusFirst) {
+      editItem.focus({ preventScroll: true });
+    }
+  };
+
+  moreBtn.addEventListener("click", () => {
+    if (!dropdown.hidden) {
+      closeOpenCardMenu(false);
+    } else {
+      openMenu(false);
+    }
+  });
+
+  moreBtn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      openMenu(true);
+    }
+  });
+
+  dropdown.addEventListener("keydown", (e) => {
+    const items = [editItem, aiItem, delItem].filter((b) => !b.disabled);
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeOpenCardMenu(true);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      const next =
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? items.length - 1
+            : ((idx < 0 ? 0 : idx) + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus({ preventScroll: true });
+    }
+  });
+
+  moreWrap.append(moreBtn, dropdown);
+  actions.append(moreWrap);
   card.append(actions);
   return card;
+}
+
+function updateEmptyState() {
+  const hasFilters = state.platform !== "all" || Boolean(state.tag) || Boolean(state.q);
+  const titleEl = $("emptyTitle");
+  const descEl = $("emptyDesc");
+  const clearBtn = $("clearFiltersEmptyBtn");
+  if (hasFilters) {
+    if (titleEl) titleEl.textContent = "没有找到匹配的收藏";
+    if (descEl) descEl.textContent = "尝试更换关键词，或清除当前选中的筛选标签。";
+    if (clearBtn) clearBtn.hidden = false;
+  } else {
+    if (titleEl) titleEl.textContent = state.status === "archived" ? "暂无已读收藏" : "这里空空如也";
+    if (descEl) {
+      descEl.innerHTML =
+        "在手机上通过快捷指令分享帖子或截图，或者直接在此页面按 <kbd>Cmd/Ctrl + V</kbd> 粘贴链接/图片。";
+    }
+    if (clearBtn) clearBtn.hidden = true;
+  }
 }
 
 function renderItems(append = false, newItems = []) {
   const grid = $("itemsGrid");
   const empty = $("emptyState");
+  closeOpenCardMenu(false);
   updateBatchButtons();
 
   if (!append) {
@@ -475,6 +730,7 @@ function renderItems(append = false, newItems = []) {
   }
 
   if (!state.items.length) {
+    updateEmptyState();
     empty.hidden = false;
     return;
   }
@@ -486,6 +742,74 @@ function renderItems(append = false, newItems = []) {
     fragment.append(createCardElement(item));
   }
   grid.append(fragment);
+}
+
+function schedulePendingAiRefresh(resetBudget = false) {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+  if (!state.authenticated) return;
+
+  const hasFreshPending = state.items.some(isFreshPendingAi);
+  if (!hasFreshPending) {
+    state.pollRemaining = 0;
+    return;
+  }
+
+  if (resetBudget) {
+    state.pollRemaining = 3;
+  }
+  if (state.pollRemaining <= 0) return;
+
+  const delayMs = state.pollRemaining === 3 ? 3800 : state.pollRemaining === 2 ? 6000 : 9000;
+  state.pollTimer = setTimeout(async () => {
+    if (!state.authenticated || document.hidden || openCardMenuWrap || document.querySelector("dialog[open]")) {
+      schedulePendingAiRefresh(false);
+      return;
+    }
+    state.pollRemaining -= 1;
+    await silentRefreshFirstPage();
+  }, delayMs);
+}
+
+async function silentRefreshFirstPage() {
+  if (state.loadingMore || !state.authenticated) return;
+  try {
+    const fetchCount = Math.min(Math.max(state.items.length, PAGE_SIZE), 100);
+    const params = new URLSearchParams({
+      status: state.status,
+      platform: state.platform,
+      limit: String(fetchCount),
+      offset: "0",
+    });
+    if (state.tag) params.set("tag", state.tag);
+    if (state.q) params.set("q", state.q);
+
+    const data = await apiFetch(`/api/items?${params.toString()}`);
+    if (openCardMenuWrap || document.querySelector("dialog[open]")) return;
+
+    const fetched = data.items || [];
+    const prevSignature = JSON.stringify(
+      state.items.map((i) => [i.id, i.title, i.ai_summary, i.ai_ocr, i.ai_status, i.cover_url, i.tags])
+    );
+    const nextSignature = JSON.stringify(
+      fetched.map((i) => [i.id, i.title, i.ai_summary, i.ai_ocr, i.ai_status, i.cover_url, i.tags])
+    );
+
+    if (typeof data.total === "number") state.total = data.total;
+    state.hasMore = Boolean(data.has_more);
+    renderCounts(data.counts);
+
+    if (prevSignature !== nextSignature) {
+      const scrollY = window.scrollY;
+      state.items = fetched;
+      state.offset = fetched.length;
+      renderItems(false);
+      window.scrollTo({ top: scrollY, behavior: "instant" });
+    }
+    schedulePendingAiRefresh(false);
+  } catch {
+    // ignore background refresh transient errors
+  }
 }
 
 async function loadItems(append = false) {
@@ -523,6 +847,9 @@ async function loadItems(append = false) {
 
     renderCounts(data.counts);
     renderItems(append, fetched);
+    if (!append && state.items.some(isFreshPendingAi) && state.pollRemaining === 0) {
+      schedulePendingAiRefresh(true);
+    }
   } catch (err) {
     if (seq === state.loadSeq) {
       showToast(err.message);
@@ -601,6 +928,8 @@ function showApp() {
 
 async function logout() {
   state.authenticated = false;
+  clearTimeout(state.pollTimer);
+  closeOpenCardMenu(false);
   try {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
   } catch {}
@@ -654,9 +983,21 @@ async function init() {
     localStorage.removeItem("clipbox_api_token");
   } catch {}
 
-  ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog"].forEach((id) =>
+  ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog", "confirmDialog"].forEach((id) =>
     setupDialogLightDismiss($(id))
   );
+  $("clearFiltersEmptyBtn")?.addEventListener("click", clearAllFilters);
+
+  document.addEventListener("pointerdown", (e) => {
+    if (openCardMenuWrap && !openCardMenuWrap.contains(e.target)) {
+      closeOpenCardMenu(false);
+    }
+  });
+  document.addEventListener("focusin", (e) => {
+    if (openCardMenuWrap && !openCardMenuWrap.contains(e.target)) {
+      closeOpenCardMenu(false);
+    }
+  });
   $("lightboxDialog")?.addEventListener("close", () => {
     $("lightboxImg")?.removeAttribute("src");
   });
@@ -718,7 +1059,34 @@ async function init() {
   $("closeDrawerBtn")?.addEventListener("click", closeDrawer);
   $("drawerBackdrop")?.addEventListener("click", closeDrawer);
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDrawer();
+    if (e.key === "Escape") {
+      if (openCardMenuWrap) {
+        closeOpenCardMenu(true);
+        return;
+      }
+      closeDrawer();
+      return;
+    }
+
+    if (!state.authenticated || document.querySelector("dialog[open]")) return;
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      const input = $("searchInput");
+      input?.focus();
+      input?.select();
+      return;
+    }
+
+    const activeTag = document.activeElement?.tagName;
+    const inField =
+      activeTag === "INPUT" ||
+      activeTag === "TEXTAREA" ||
+      document.activeElement?.isContentEditable;
+    if (!inField && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      $("searchInput")?.focus();
+    }
   });
 
   $("logoutBtn").addEventListener("click", () => {
@@ -752,7 +1120,13 @@ async function init() {
   }
 
   $("batchReadBtn")?.addEventListener("click", async () => {
-    if (!confirm("确定将当前筛选出的未读内容全部标为已读吗？")) return;
+    const ok = await askConfirm({
+      title: "全部标为已读？",
+      description: "将把当前列表筛选出的所有未读内容移入「已读」。",
+      confirmText: "全部标为已读",
+      danger: false,
+    });
+    if (!ok) return;
     const btn = $("batchReadBtn");
     btn.disabled = true;
     try {
@@ -776,7 +1150,13 @@ async function init() {
   });
 
   $("batchClearBtn")?.addEventListener("click", async () => {
-    if (!confirm("确定永久清空当前筛选出的已读内容吗？此操作不可恢复。")) return;
+    const ok = await askConfirm({
+      title: "永久清空已读内容？",
+      description: "将永久删除当前筛选范围内的所有已读内容与关联截图，释放 D1 存储空间。此操作不可恢复。",
+      confirmText: "永久清空",
+      danger: true,
+    });
+    if (!ok) return;
     const btn = $("batchClearBtn");
     btn.disabled = true;
     try {
@@ -907,11 +1287,26 @@ async function init() {
 
   let searchTimer;
   $("searchInput").addEventListener("input", (e) => {
+    syncSearchWrapState();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.q = e.target.value.trim();
       loadItems();
     }, 220);
+  });
+  $("searchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (e.target.value) {
+        e.preventDefault();
+        e.target.value = "";
+        syncSearchWrapState();
+        clearTimeout(searchTimer);
+        state.q = "";
+        loadItems();
+      } else {
+        e.target.blur();
+      }
+    }
   });
 
   $("addForm").addEventListener("submit", async (e) => {
@@ -935,8 +1330,9 @@ async function init() {
       showToast(
         res.duplicate
           ? "该内容已收藏过，未重复保存"
-          : "已保存（AI 后台分析中，稍后刷新可见摘要）"
+          : "已保存，AI 正在后台提取摘要…"
       );
+      state.pollRemaining = 3;
       loadItems();
     } catch (err) {
       showToast(err.message);
@@ -987,8 +1383,9 @@ async function init() {
           form.set("image", compressed);
           const res = await apiFetch("/api/collect", { method: "POST", body: form });
           showToast(
-            res.duplicate ? "该截图已收藏过，未重复保存" : "粘贴的截图已保存（AI 后台识图中）"
+            res.duplicate ? "该截图已收藏过，未重复保存" : "粘贴的截图已保存，AI 正在后台识图…"
           );
+          state.pollRemaining = 3;
           loadItems();
         } catch (err) {
           showToast(err.message);
@@ -1006,8 +1403,9 @@ async function init() {
           body: JSON.stringify({ text }),
         });
         showToast(
-          res.duplicate ? "该链接已收藏过，未重复保存" : "粘贴的链接已保存（AI 后台摘要中）"
+          res.duplicate ? "该链接已收藏过，未重复保存" : "粘贴的链接已保存，AI 正在后台提取摘要…"
         );
+        state.pollRemaining = 3;
         loadItems();
       } catch (err) {
         showToast(err.message);

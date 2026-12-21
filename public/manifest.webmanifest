@@ -1,0 +1,17 @@
+{
+  "name": "ClipBox · 跨端稍后阅读收藏夹",
+  "short_name": "ClipBox",
+  "description": "免费零成本的跨端稍后阅读与灵感收藏夹",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

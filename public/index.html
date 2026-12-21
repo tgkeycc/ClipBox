@@ -11,6 +11,13 @@
       } catch {}
     </script>
     <title>ClipBox · 跨端稍后阅读收藏夹</title>
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="ClipBox" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -130,12 +137,17 @@
       <div class="main-col">
         <header class="topbar">
           <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="8.75" cy="8.75" r="5.25" stroke="currentColor" stroke-width="1.6" />
+              <path d="M12.75 12.75L16.5 16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
             <input
               id="searchInput"
               type="search"
               placeholder="搜索标题、链接、备注、标签或截图文字…"
               aria-label="搜索收藏"
             />
+            <kbd id="searchKbd" class="search-kbd" aria-hidden="true">/</kbd>
           </div>
           <div class="topbar-actions">
             <button type="button" id="themeToggleBtn" class="btn btn-ghost" aria-label="切换深浅色模式">🌙 深色</button>
@@ -156,18 +168,25 @@
               <button type="button" id="batchReadBtn" class="btn btn-ghost" hidden>✓ 全部已读</button>
               <button type="button" id="batchClearBtn" class="btn btn-ghost btn-danger" hidden>🗑 清空已读</button>
             </div>
-            <div id="listSummary" class="list-summary muted"></div>
+            <div class="list-summary-row">
+              <div id="activeFilters" class="active-filters" hidden></div>
+              <div id="listSummary" class="list-summary muted"></div>
+            </div>
           </div>
           <div id="itemsGrid" class="items-grid"></div>
           <div id="loadMoreWrap" class="load-more-wrap" hidden>
             <button type="button" id="loadMoreBtn" class="btn btn-ghost">加载更多</button>
           </div>
           <div id="emptyState" class="empty-state" hidden>
-            <p class="empty-title">这里空空如也</p>
-            <p class="muted">
+            <div class="empty-icon" aria-hidden="true">📥</div>
+            <p id="emptyTitle" class="empty-title">这里空空如也</p>
+            <p id="emptyDesc" class="muted">
               在手机上通过快捷指令分享帖子或截图，或者直接在此页面按
               <kbd>Cmd/Ctrl + V</kbd> 粘贴链接/图片。
             </p>
+            <button type="button" id="clearFiltersEmptyBtn" class="btn btn-ghost small-btn" hidden>
+              清除当前筛选条件
+            </button>
           </div>
         </section>
       </div>
@@ -351,6 +370,30 @@
           <li>添加操作「显示通知」：“截图已存入 ClipBox”</li>
         </ol>
       </div>
+    </dialog>
+
+    <!-- Confirm Action Dialog -->
+    <dialog
+      id="confirmDialog"
+      class="modal confirm-modal"
+      closedby="any"
+      aria-labelledby="confirmTitle"
+      aria-describedby="confirmDesc"
+    >
+      <form method="dialog" class="confirm-form">
+        <div class="confirm-body">
+          <h2 id="confirmTitle">确认操作</h2>
+          <p id="confirmDesc" class="muted"></p>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" value="cancel" id="confirmCancelBtn" class="btn btn-ghost" autofocus>
+            取消
+          </button>
+          <button type="submit" value="confirm" id="confirmOkBtn" class="btn btn-primary">
+            确定
+          </button>
+        </div>
+      </form>
     </dialog>
 
     <div id="toast" class="toast" popover="manual" role="status" aria-live="polite" hidden></div>
