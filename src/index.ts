@@ -1,6 +1,15 @@
 import { analyzeImageWithAI, analyzeTextOrLinkWithAI } from "./ai";
 import { fetchPageMetadata, parseShareInput, type Platform } from "./parser";
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "image/heic",
+  "image/avif",
+]);
+
 function detectImageMimeFromBytes(bytes: Uint8Array): string | null {
   if (bytes.byteLength < 12) return null;
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
@@ -25,7 +34,24 @@ function detectImageMimeFromBytes(bytes: Uint8Array): string | null {
   return null;
 }
 
+function resolveSafeImageMime(bytes: Uint8Array, declaredMime?: string | null): string | null {
+  const detected = detectImageMimeFromBytes(bytes);
+  if (detected && ALLOWED_IMAGE_MIMES.has(detected)) {
+    return detected;
+  }
+  const normalized = (declaredMime || "").split(";")[0].trim().toLowerCase();
+  if (normalized && ALLOWED_IMAGE_MIMES.has(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
 const MAX_IMAGE_BYTES = 950 * 1024; // 950 KB (safely under D1's 1 MB row limit)
+const SESSION_COOKIE_NAME = "cb_session";
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const PBKDF2_ITERATIONS = 100_000;
+const MAX_LOGIN_FAILURES = 5;
+const LOGIN_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 
 const ITEM_SELECT_COLUMNS = `id, type, platform, url, title, note, tags, ai_summary, ai_ocr, cover_url, image_mime,
   CASE WHEN image_data IS NOT NULL THEN 1 ELSE 0 END AS has_image,
@@ -66,6 +92,10 @@ function normalizeTags(raw: string): string {
   return Array.from(new Set(parts)).join(",");
 }
 
+function escapeSqlLike(input: string): string {
+  return input.replace(/[\\%_]/g, "\\$&");
+}
+
 function toUint8Array(data: ArrayBuffer | number[] | Uint8Array | null): Uint8Array | null {
   if (!data) return null;
   if (data instanceof Uint8Array) return data;
@@ -73,11 +103,50 @@ function toUint8Array(data: ArrayBuffer | number[] | Uint8Array | null): Uint8Ar
   return new Uint8Array(data);
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return Response.json(data, {
     status,
-    headers: { "Cache-Control": "no-store" },
+    headers: {
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
   });
+}
+
+function buildSessionCookie(token: string, requestUrl: URL, maxAgeSeconds = SESSION_TTL_SECONDS): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (requestUrl.protocol === "https:") {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
+}
+
+function parseCookie(request: Request, name: string): string {
+  const header = request.headers.get("Cookie");
+  if (!header) return "";
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return "";
 }
 
 async function verifyToken(provided: string, expected: string): Promise<boolean> {
@@ -94,31 +163,79 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+async function derivePbkdf2Hex(
+  password: string,
+  saltHex: string,
+  iterations: number
+): Promise<string> {
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: hexToBytes(saltHex),
+      iterations,
+      hash: "SHA-256",
+    },
+    baseKey,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
 async function hashPassword(password: string): Promise<string> {
   const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
-  const salt = bytesToHex(saltBytes);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${salt}:${password}`)
-  );
-  return `${salt}:${bytesToHex(new Uint8Array(digest))}`;
+  const saltHex = bytesToHex(saltBytes);
+  const derivedHex = await derivePbkdf2Hex(password, saltHex, PBKDF2_ITERATIONS);
+  return `pbkdf2:${PBKDF2_ITERATIONS}:${saltHex}:${derivedHex}`;
 }
 
-async function verifyPasswordHash(password: string, stored: string): Promise<boolean> {
+async function verifyPasswordHash(
+  password: string,
+  stored: string
+): Promise<{ valid: boolean; needsUpgrade: boolean }> {
+  if (stored.startsWith("pbkdf2:")) {
+    const parts = stored.split(":");
+    if (parts.length !== 4) return { valid: false, needsUpgrade: false };
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations < 10_000) {
+      return { valid: false, needsUpgrade: false };
+    }
+    const actualHex = await derivePbkdf2Hex(password, saltHex, iterations);
+    return { valid: await verifyToken(actualHex, expectedHex), needsUpgrade: false };
+  }
+
+  // Legacy salted SHA-256 fallback (auto-upgraded to PBKDF2 on successful login)
   const parts = stored.split(":");
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return { valid: false, needsUpgrade: false };
   const [salt, expectedHex] = parts;
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(`${salt}:${password}`)
   );
   const actualHex = bytesToHex(new Uint8Array(digest));
-  return verifyToken(actualHex, expectedHex);
+  const valid = await verifyToken(actualHex, expectedHex);
+  return { valid, needsUpgrade: valid };
 }
 
 async function signSessionToken(secret: string): Promise<string> {
-  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000; // 30 days
+  const exp = Date.now() + SESSION_TTL_SECONDS * 1000;
   const payload = `cb_sess.${exp}`;
   const key = await crypto.subtle.importKey(
     "raw",
@@ -193,6 +310,12 @@ async function getOrCreateSessionSecret(env: Env): Promise<string> {
   return created;
 }
 
+async function rotateSessionSecret(env: Env): Promise<string> {
+  const rotated = generateRandomHex(32);
+  await setSetting(env, "session_secret", rotated);
+  return rotated;
+}
+
 async function getOrCreateApiToken(env: Env): Promise<string> {
   const existing = await getSetting(env, "api_token");
   if (existing) return existing;
@@ -201,19 +324,7 @@ async function getOrCreateApiToken(env: Env): Promise<string> {
   return created;
 }
 
-async function isAuthorizedRequest(providedToken: string, env: Env): Promise<boolean> {
-  if (!providedToken) return false;
-  const settings = await getSettingsMap(env, ["session_secret", "api_token"]);
-  if (settings.session_secret && (await verifySessionToken(providedToken, settings.session_secret))) {
-    return true;
-  }
-  if (settings.api_token && (await verifyToken(providedToken, settings.api_token))) {
-    return true;
-  }
-  return false;
-}
-
-function extractRequestToken(request: Request, url: URL): string {
+function extractHeaderToken(request: Request): string {
   const auth = request.headers.get("Authorization")?.trim();
   if (auth) {
     if (auth.toLowerCase().startsWith("bearer ")) {
@@ -222,12 +333,46 @@ function extractRequestToken(request: Request, url: URL): string {
     return auth;
   }
   const headerToken = request.headers.get("X-Api-Token");
-  if (headerToken) return headerToken.trim();
-  return (url.searchParams.get("token") ?? "").trim();
+  return headerToken ? headerToken.trim() : "";
+}
+
+async function isSessionAuthorized(request: Request, env: Env): Promise<boolean> {
+  const secret = await getSetting(env, "session_secret");
+  if (!secret) return false;
+  const cookieToken = parseCookie(request, SESSION_COOKIE_NAME);
+  if (cookieToken && (await verifySessionToken(cookieToken, secret))) {
+    return true;
+  }
+  const headerToken = extractHeaderToken(request);
+  if (headerToken && (await verifySessionToken(headerToken, secret))) {
+    return true;
+  }
+  return false;
+}
+
+async function isCollectAuthorized(request: Request, env: Env): Promise<boolean> {
+  const settings = await getSettingsMap(env, ["session_secret", "api_token"]);
+  const cookieToken = parseCookie(request, SESSION_COOKIE_NAME);
+  if (
+    cookieToken &&
+    settings.session_secret &&
+    (await verifySessionToken(cookieToken, settings.session_secret))
+  ) {
+    return true;
+  }
+  const headerToken = extractHeaderToken(request);
+  if (!headerToken) return false;
+  if (settings.session_secret && (await verifySessionToken(headerToken, settings.session_secret))) {
+    return true;
+  }
+  if (settings.api_token && (await verifyToken(headerToken, settings.api_token))) {
+    return true;
+  }
+  return false;
 }
 
 function decodeBase64(base64: string): { bytes: Uint8Array; mime: string } {
-  let mime = "image/jpeg";
+  let mime = "";
   let raw = base64.trim();
 
   const dataUrlMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
@@ -243,6 +388,25 @@ function decodeBase64(base64: string): { bytes: Uint8Array; mime: string } {
     bytes[i] = binary.charCodeAt(i);
   }
   return { bytes, mime };
+}
+
+function isAutoGeneratedTitle(title: string, url: string | null): boolean {
+  const trimmed = title.trim();
+  if (!trimmed || trimmed === "手机截图" || trimmed === "未命名收藏") {
+    return true;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return true;
+  }
+  if (url) {
+    try {
+      const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+      if (trimmed.toLowerCase() === host) return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
 }
 
 async function runItemEnrichment(env: Env, id: string): Promise<void> {
@@ -262,6 +426,7 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
   let nextCover = row.cover_url || "";
 
   const imgBytes = toUint8Array(row.image_data);
+  const canReplaceTitle = isAutoGeneratedTitle(row.title, row.url);
 
   if (imgBytes && imgBytes.byteLength > 0) {
     const ai = await analyzeImageWithAI(env, {
@@ -271,7 +436,7 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
       note: row.note,
     });
     if (ai) {
-      if (ai.title && (row.title === "手机截图" || !row.title)) {
+      if (ai.title && canReplaceTitle) {
         nextTitle = ai.title;
       }
       if (ai.summary) nextSummary = ai.summary;
@@ -284,7 +449,7 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
     let excerpt = "";
     if (row.url) {
       const meta = await fetchPageMetadata(row.url);
-      if (meta.title && row.title.length < 40) {
+      if (meta.title && canReplaceTitle) {
         nextTitle = meta.title;
       }
       if (meta.coverUrl) {
@@ -389,8 +554,13 @@ async function handleCollect(
         );
       }
       if (fileEntry.size > 0) {
-        imageBytes = new Uint8Array(await fileEntry.arrayBuffer());
-        imageMime = fileEntry.type || detectImageMimeFromBytes(imageBytes) || "image/jpeg";
+        const bytes = new Uint8Array(await fileEntry.arrayBuffer());
+        const safeMime = resolveSafeImageMime(bytes, fileEntry.type);
+        if (!safeMime) {
+          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+        }
+        imageBytes = bytes;
+        imageMime = safeMime;
       }
     }
   } else if (contentType.includes("application/json")) {
@@ -419,9 +589,14 @@ async function handleCollect(
           413
         );
       }
-      imageBytes = decoded.bytes;
-      imageMime =
+      const declared =
         typeof body.image_mime === "string" && body.image_mime ? body.image_mime : decoded.mime;
+      const safeMime = resolveSafeImageMime(decoded.bytes, declared);
+      if (!safeMime) {
+        return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+      }
+      imageBytes = decoded.bytes;
+      imageMime = safeMime;
     }
   } else if (
     contentType.startsWith("image/") ||
@@ -441,8 +616,12 @@ async function handleCollect(
         );
       }
       if (buf.byteLength > 0) {
+        const safeMime = resolveSafeImageMime(bytes, contentType);
+        if (!safeMime) {
+          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+        }
         imageBytes = bytes;
-        imageMime = detectedMime || contentType.split(";")[0] || "image/jpeg";
+        imageMime = safeMime;
       }
     } else {
       rawText = new TextDecoder().decode(bytes);
@@ -477,7 +656,6 @@ async function handleCollect(
     note: parsed.note,
   });
 
-  // Check duplicate by content_hash (or exact url for older rows before 0004_dedup.sql)
   const existing = parsed.url
     ? await env.DB.prepare(
         `SELECT ${ITEM_SELECT_COLUMNS} FROM items WHERE content_hash = ? OR url = ? LIMIT 1`
@@ -543,7 +721,6 @@ async function handleCollect(
     })
   );
 
-  // Run webpage metadata fetch + Workers AI summary/OCR asynchronously so Shortcut returns immediately
   ctx.waitUntil(runItemEnrichment(env, id));
 
   return jsonResponse(
@@ -559,6 +736,7 @@ async function handleCollect(
         tags: normalizedTags,
         ai_summary: "",
         ai_ocr: "",
+        cover_url: "",
         has_image: hasImage,
         status: "unread",
         created_at: now,
@@ -574,7 +752,7 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
   const platform = url.searchParams.get("platform") ?? "all";
   const tag = (url.searchParams.get("tag") ?? "").trim();
   const q = (url.searchParams.get("q") ?? "").trim();
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 60), 1), 200);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 40), 1), 100);
   const offset = Math.max(Number(url.searchParams.get("offset") ?? 0), 0);
 
   const conditions: string[] = [];
@@ -589,13 +767,13 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
     params.push(platform);
   }
   if (tag) {
-    conditions.push("(',' || tags || ',') LIKE ?");
-    params.push(`%,${tag},%`);
+    conditions.push("(',' || tags || ',') LIKE ? ESCAPE '\\'");
+    params.push(`%,${escapeSqlLike(tag)},%`);
   }
   if (q) {
-    const like = `%${q}%`;
+    const like = `%${escapeSqlLike(q)}%`;
     conditions.push(
-      "(title LIKE ? OR note LIKE ? OR url LIKE ? OR tags LIKE ? OR ai_summary LIKE ? OR ai_ocr LIKE ?)"
+      "(title LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR ai_summary LIKE ? ESCAPE '\\' OR ai_ocr LIKE ? ESCAPE '\\')"
     );
     params.push(like, like, like, like, like, like);
   }
@@ -608,7 +786,11 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
      ${whereClause}
      ORDER BY created_at DESC
      LIMIT ? OFFSET ?`
-  ).bind(...params, limit, offset);
+  ).bind(...params, limit + 1, offset);
+
+  const totalQuery = env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM items ${whereClause}`
+  ).bind(...params);
 
   const statusCountsQuery = env.DB.prepare(
     `SELECT status, COUNT(*) AS count FROM items GROUP BY status`
@@ -620,17 +802,22 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
 
   const tagsQuery = env.DB.prepare(`SELECT tags FROM items WHERE tags != ''`);
 
-  const [listRes, statusRes, platformRes, tagsRes] = await env.DB.batch([
+  const [listRes, totalRes, statusRes, platformRes, tagsRes] = await env.DB.batch([
     listQuery,
+    totalQuery,
     statusCountsQuery,
     platformCountsQuery,
     tagsQuery,
   ]);
 
-  const rows = (listRes.results as unknown as ItemRow[]).map((row) => ({
+  const rawRows = listRes.results as unknown as ItemRow[];
+  const hasMore = rawRows.length > limit;
+  const rows = rawRows.slice(0, limit).map((row) => ({
     ...row,
     has_image: Boolean(row.has_image),
   }));
+
+  const total = Number((totalRes.results[0] as { count?: number } | undefined)?.count ?? rows.length);
 
   const statusCounts: Record<string, number> = { unread: 0, archived: 0, all: 0 };
   for (const r of statusRes.results as Array<{ status: string; count: number }>) {
@@ -653,6 +840,8 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
 
   return jsonResponse({
     items: rows,
+    total,
+    has_more: hasMore,
     counts: {
       status: statusCounts,
       platform: platformCounts,
@@ -671,21 +860,38 @@ async function handleGetImage(id: string, env: Env): Promise<Response> {
     return jsonResponse({ error: "Image not found" }, 404);
   }
 
+  const safeMime = resolveSafeImageMime(bytes, row.image_mime) || "application/octet-stream";
+
   return new Response(bytes, {
     headers: {
-      "Content-Type": row.image_mime || "image/jpeg",
+      "Content-Type": safeMime,
       "Cache-Control": "private, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }
 
-async function handleGetCover(id: string, env: Env): Promise<Response> {
+async function handleGetCover(id: string, env: Env, ctx: ExecutionContext): Promise<Response> {
   const row = await env.DB.prepare("SELECT cover_url FROM items WHERE id = ?")
     .bind(id)
     .first<{ cover_url: string }>();
 
   if (!row?.cover_url) {
     return jsonResponse({ error: "Cover not found" }, 404);
+  }
+
+  const cache = caches.default;
+  const cacheKey = new Request(
+    `https://clipbox-cover.cache/${encodeURIComponent(row.cover_url)}`,
+    { method: "GET" }
+  );
+
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const cachedHeaders = new Headers(cached.headers);
+    cachedHeaders.set("Cache-Control", "private, max-age=86400");
+    cachedHeaders.set("X-Content-Type-Options", "nosniff");
+    return new Response(cached.body, { status: cached.status, headers: cachedHeaders });
   }
 
   const controller = new AbortController();
@@ -703,14 +909,25 @@ async function handleGetCover(id: string, env: Env): Promise<Response> {
     if (!res.ok || !res.body) {
       return jsonResponse({ error: "Cover unavailable" }, 502);
     }
-    const contentType = (res.headers.get("content-type") || "").toLowerCase();
-    if (!contentType.startsWith("image/")) {
+    const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!contentType.startsWith("image/") || contentType === "image/svg+xml") {
       await res.body.cancel();
-      return jsonResponse({ error: "Cover is not an image" }, 502);
+      return jsonResponse({ error: "Cover is not a safe image" }, 502);
     }
-    return new Response(res.body, {
+
+    const [clientStream, cacheStream] = res.body.tee();
+    const cacheResponse = new Response(cacheStream, {
       headers: {
-        "Content-Type": contentType.split(";")[0],
+        "Content-Type": contentType,
+        "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+    ctx.waitUntil(cache.put(cacheKey, cacheResponse));
+
+    return new Response(clientStream, {
+      headers: {
+        "Content-Type": contentType,
         "Cache-Control": "private, max-age=86400",
         "X-Content-Type-Options": "nosniff",
       },
@@ -802,13 +1019,13 @@ async function handleBatchAction(request: Request, env: Env): Promise<Response> 
     params.push(platform);
   }
   if (tag) {
-    conditions.push("(',' || tags || ',') LIKE ?");
-    params.push(`%,${tag},%`);
+    conditions.push("(',' || tags || ',') LIKE ? ESCAPE '\\'");
+    params.push(`%,${escapeSqlLike(tag)},%`);
   }
   if (q) {
-    const like = `%${q}%`;
+    const like = `%${escapeSqlLike(q)}%`;
     conditions.push(
-      "(title LIKE ? OR note LIKE ? OR url LIKE ? OR tags LIKE ? OR ai_summary LIKE ? OR ai_ocr LIKE ?)"
+      "(title LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR ai_summary LIKE ? ESCAPE '\\' OR ai_ocr LIKE ? ESCAPE '\\')"
     );
     params.push(like, like, like, like, like, like);
   }
@@ -838,6 +1055,25 @@ async function handleDeleteItem(id: string, env: Env): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
+interface LoginFailState {
+  count: number;
+  lockedUntil: number;
+}
+
+async function getLoginFailState(env: Env): Promise<LoginFailState> {
+  const raw = await getSetting(env, "login_fail_state");
+  if (!raw) return { count: 0, lockedUntil: 0 };
+  try {
+    const parsed = JSON.parse(raw) as Partial<LoginFailState>;
+    return {
+      count: Number(parsed.count ?? 0),
+      lockedUntil: Number(parsed.lockedUntil ?? 0),
+    };
+  } catch {
+    return { count: 0, lockedUntil: 0 };
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -856,6 +1092,12 @@ export default {
         return jsonResponse({ initialized: Boolean(storedHash) });
       }
 
+      if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+        return jsonResponse({ ok: true }, 200, {
+          "Set-Cookie": buildSessionCookie("", url, 0),
+        });
+      }
+
       if (url.pathname === "/api/auth/setup" && request.method === "POST") {
         const existingHash = await getSetting(env, "login_password_hash");
         if (existingHash) {
@@ -864,8 +1106,8 @@ export default {
 
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         const password = typeof body.password === "string" ? body.password.trim() : "";
-        if (password.length < 4) {
-          return jsonResponse({ error: "登录密码长度至少需要 4 位" }, 400);
+        if (password.length < 6) {
+          return jsonResponse({ error: "登录密码长度至少需要 6 位" }, 400);
         }
 
         const hash = await hashPassword(password);
@@ -875,7 +1117,9 @@ export default {
           getOrCreateApiToken(env),
         ]);
         const sessionToken = await signSessionToken(sessionSecret);
-        return jsonResponse({ ok: true, sessionToken, api_token: apiToken }, 201);
+        return jsonResponse({ ok: true, api_token: apiToken }, 201, {
+          "Set-Cookie": buildSessionCookie(sessionToken, url),
+        });
       }
 
       if (url.pathname === "/api/auth/login" && request.method === "POST") {
@@ -884,24 +1128,72 @@ export default {
           return jsonResponse({ error: "尚未初始化，请先设置登录密码", needs_setup: true }, 400);
         }
 
+        const now = Date.now();
+        const failState = await getLoginFailState(env);
+        if (failState.lockedUntil > now) {
+          const waitSec = Math.ceil((failState.lockedUntil - now) / 1000);
+          return jsonResponse(
+            { error: `登录失败次数过多，请 ${waitSec} 秒后再试` },
+            429
+          );
+        }
+
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         const password = typeof body.password === "string" ? body.password.trim() : "";
         if (!password) {
           return jsonResponse({ error: "请输入访问密码" }, 400);
         }
 
-        const valid = await verifyPasswordHash(password, storedHash);
-        if (!valid) {
-          return jsonResponse({ error: "密码不正确" }, 401);
+        const check = await verifyPasswordHash(password, storedHash);
+        if (!check.valid) {
+          const nextCount = failState.count + 1;
+          const nextLockedUntil = nextCount >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCK_MS : 0;
+          await setSetting(
+            env,
+            "login_fail_state",
+            JSON.stringify({
+              count: nextLockedUntil ? 0 : nextCount,
+              lockedUntil: nextLockedUntil,
+            })
+          );
+          if (nextLockedUntil) {
+            return jsonResponse({ error: "连续输错 5 次密码，已锁定 5 分钟" }, 429);
+          }
+          return jsonResponse(
+            { error: `密码不正确（还可尝试 ${MAX_LOGIN_FAILURES - nextCount} 次）` },
+            401
+          );
+        }
+
+        if (failState.count > 0 || failState.lockedUntil > 0) {
+          await setSetting(env, "login_fail_state", JSON.stringify({ count: 0, lockedUntil: 0 }));
+        }
+        if (check.needsUpgrade) {
+          ctx.waitUntil(
+            hashPassword(password).then((upgraded) =>
+              setSetting(env, "login_password_hash", upgraded)
+            )
+          );
         }
 
         const sessionSecret = await getOrCreateSessionSecret(env);
         const sessionToken = await signSessionToken(sessionSecret);
-        return jsonResponse({ ok: true, sessionToken });
+        return jsonResponse({ ok: true }, 200, {
+          "Set-Cookie": buildSessionCookie(sessionToken, url),
+        });
       }
 
-      const providedToken = extractRequestToken(request, url);
-      const isAuthed = await isAuthorizedRequest(providedToken, env);
+      // POST /api/collect accepts either Web session OR scoped shortcut API_TOKEN
+      if (url.pathname === "/api/collect" && request.method === "POST") {
+        const canCollect = await isCollectAuthorized(request, env);
+        if (!canCollect) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+        return await handleCollect(request, env, ctx);
+      }
+
+      // All other management/read endpoints require an authenticated Web session (API_TOKEN is NOT allowed)
+      const isAuthed = await isSessionAuthorized(request, env);
       if (!isAuthed) {
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
@@ -918,6 +1210,7 @@ export default {
       if (url.pathname === "/api/settings" && request.method === "PATCH") {
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         let changed = false;
+        let newCookieHeader: string | undefined;
 
         if (typeof body.api_token === "string") {
           const nextToken = body.api_token.trim();
@@ -930,11 +1223,15 @@ export default {
 
         if (typeof body.new_password === "string") {
           const nextPassword = body.new_password.trim();
-          if (nextPassword.length < 4) {
-            return jsonResponse({ error: "登录密码长度至少需要 4 位" }, 400);
+          if (nextPassword.length < 6) {
+            return jsonResponse({ error: "登录密码长度至少需要 6 位" }, 400);
           }
           const hash = await hashPassword(nextPassword);
           await setSetting(env, "login_password_hash", hash);
+          // Rotate session secret so all old sessions on other devices are immediately invalidated
+          const newSecret = await rotateSessionSecret(env);
+          const freshSession = await signSessionToken(newSecret);
+          newCookieHeader = buildSessionCookie(freshSession, url);
           changed = true;
         }
 
@@ -943,11 +1240,11 @@ export default {
         }
 
         const apiToken = await getOrCreateApiToken(env);
-        return jsonResponse({ ok: true, api_token: apiToken });
-      }
-
-      if (url.pathname === "/api/collect" && request.method === "POST") {
-        return await handleCollect(request, env, ctx);
+        return jsonResponse(
+          { ok: true, api_token: apiToken },
+          200,
+          newCookieHeader ? { "Set-Cookie": newCookieHeader } : undefined
+        );
       }
 
       if (url.pathname === "/api/items" && request.method === "GET") {
@@ -965,7 +1262,7 @@ export default {
 
       const coverMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/cover$/);
       if (coverMatch && request.method === "GET") {
-        return await handleGetCover(coverMatch[1], env);
+        return await handleGetCover(coverMatch[1], env, ctx);
       }
 
       const analyzeMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/analyze$/);

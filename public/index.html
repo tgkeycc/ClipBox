@@ -159,6 +159,9 @@
             <div id="listSummary" class="list-summary muted"></div>
           </div>
           <div id="itemsGrid" class="items-grid"></div>
+          <div id="loadMoreWrap" class="load-more-wrap" hidden>
+            <button type="button" id="loadMoreBtn" class="btn btn-ghost">加载更多</button>
+          </div>
           <div id="emptyState" class="empty-state" hidden>
             <p class="empty-title">这里空空如也</p>
             <p class="muted">
@@ -273,7 +276,7 @@
         <form id="passwordForm" class="settings-section">
           <label class="field">
             <span>修改网页登录密码</span>
-            <input id="settingsNewPassword" type="password" placeholder="输入新登录密码（至少 4 位）" autocomplete="new-password" required />
+            <input id="settingsNewPassword" type="password" placeholder="输入新登录密码（至少 6 位）" autocomplete="new-password" required />
           </label>
           <label class="field">
             <span>确认新密码</span>

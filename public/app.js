@@ -1,6 +1,7 @@
-const TOKEN_KEY = "clipbox_api_token";
 const LAYOUT_KEY = "clipbox_layout_mode";
 const COLOR_SCHEME_KEY = "color-scheme";
+const PAGE_SIZE = 40;
+const MAX_SIDEBAR_TAGS = 12;
 
 const PLATFORM_LABELS = {
   wechat: "公众号",
@@ -15,7 +16,8 @@ const PLATFORM_LABELS = {
 };
 
 const state = {
-  token: localStorage.getItem(TOKEN_KEY) || "",
+  authenticated: false,
+  isSetupMode: false,
   layout: localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "masonry",
   status: "unread",
   platform: "all",
@@ -24,9 +26,17 @@ const state = {
   lastCounts: null,
   q: "",
   items: [],
+  total: 0,
+  offset: 0,
+  hasMore: false,
+  loadingMore: false,
 };
 
 const $ = (id) => document.getElementById(id);
+
+function isSafeHttpUrl(url) {
+  return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+}
 
 function showToast(msg) {
   const el = $("toast");
@@ -61,12 +71,14 @@ function setupDialogLightDismiss(dialog) {
 }
 
 async function apiFetch(path, options = {}) {
-  const headers = new Headers(options.headers || {});
-  headers.set("Authorization", `Bearer ${state.token}`);
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+  });
   if (res.status === 401) {
-    logout();
-    throw new Error("密钥无效或已失效");
+    state.authenticated = false;
+    showAuthMode(false);
+    throw new Error("登录状态已失效，请重新登录");
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -122,8 +134,6 @@ function selectTag(tagName) {
   closeDrawer();
   loadItems();
 }
-
-const MAX_SIDEBAR_TAGS = 12;
 
 function renderCounts(counts) {
   if (!counts) return;
@@ -205,16 +215,196 @@ function updateBatchButtons() {
   if (state.tag) {
     parts.push(`#${state.tag}`);
   }
-  parts.push(`${state.items.length} 条`);
+  const totalCount = Math.max(state.total, state.items.length);
+  parts.push(`${totalCount} 条`);
   const summaryEl = $("listSummary");
   if (summaryEl) summaryEl.textContent = parts.join(" · ");
+
+  const loadMoreWrap = $("loadMoreWrap");
+  const loadMoreBtn = $("loadMoreBtn");
+  if (loadMoreWrap && loadMoreBtn) {
+    loadMoreWrap.hidden = !state.hasMore;
+    loadMoreBtn.disabled = state.loadingMore;
+    loadMoreBtn.textContent = state.loadingMore ? "加载中…" : "加载更多";
+  }
 }
 
-function renderItems() {
+function createCardElement(item) {
+  const card = document.createElement("article");
+  card.className = "card";
+
+  const meta = document.createElement("div");
+  meta.className = "card-meta";
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = PLATFORM_LABELS[item.platform] || item.platform;
+  const time = document.createElement("time");
+  time.textContent = formatTime(item.created_at);
+  meta.append(badge, time);
+  card.append(meta);
+
+  const safeUrl = isSafeHttpUrl(item.url) ? item.url : null;
+
+  const title = document.createElement("h3");
+  title.className = "card-title";
+  if (safeUrl) {
+    const a = document.createElement("a");
+    a.href = safeUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = item.title || safeUrl;
+    title.append(a);
+  } else {
+    title.textContent = item.title || "未命名收藏";
+  }
+  card.append(title);
+
+  if (safeUrl) {
+    const urlEl = document.createElement("div");
+    urlEl.className = "card-url";
+    urlEl.textContent = safeUrl;
+    card.append(urlEl);
+  }
+
+  if (item.ai_summary) {
+    const aiBox = document.createElement("div");
+    aiBox.className = "ai-box";
+    const aiText = document.createElement("span");
+    aiText.className = "ai-text";
+    aiText.textContent = `✨ ${item.ai_summary}`;
+    aiBox.append(aiText);
+    card.append(aiBox);
+  }
+
+  if (item.note) {
+    const noteEl = document.createElement("p");
+    noteEl.className = "card-note";
+    noteEl.textContent = `📝 ${item.note}`;
+    card.append(noteEl);
+  }
+
+  if (item.has_image || item.cover_url) {
+    const imgUrl = item.has_image
+      ? `/api/items/${encodeURIComponent(item.id)}/image`
+      : `/api/items/${encodeURIComponent(item.id)}/cover`;
+    const img = document.createElement("img");
+    img.className = "card-thumb";
+    img.src = imgUrl;
+    img.alt = item.title || "封面缩略图";
+    img.loading = "lazy";
+    img.addEventListener("error", () => img.remove());
+    img.addEventListener("click", () => {
+      $("lightboxTitle").textContent = item.title || "图片预览";
+      $("lightboxImg").src = imgUrl;
+      $("lightboxDialog").showModal();
+    });
+    card.append(img);
+  }
+
+  if (item.ai_ocr) {
+    const details = document.createElement("details");
+    details.className = "ai-ocr";
+    const summary = document.createElement("summary");
+    summary.textContent = "🔍 识别文字 (OCR)";
+    const pre = document.createElement("pre");
+    pre.textContent = item.ai_ocr;
+    details.append(summary, pre);
+    card.append(details);
+  }
+
+  const tagList = (item.tags || "")
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tagList.length) {
+    const tagsWrap = document.createElement("div");
+    tagsWrap.className = "card-tags";
+    for (const t of tagList) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = `tag-pill${state.tag === t ? " active" : ""}`;
+      pill.textContent = `#${t}`;
+      pill.addEventListener("click", () => selectTag(t));
+      tagsWrap.append(pill);
+    }
+    card.append(tagsWrap);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "card-actions";
+
+  if (safeUrl) {
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "btn btn-ghost small-btn";
+    copyBtn.textContent = "复制链接";
+    copyBtn.addEventListener("click", () => copyText(safeUrl, "已复制链接"));
+    actions.append(copyBtn);
+  }
+
+  const editBtn = document.createElement("button");
+  editBtn.className = "btn btn-ghost small-btn";
+  editBtn.textContent = "编辑";
+  editBtn.addEventListener("click", () => openEditModal(item));
+  actions.append(editBtn);
+
+  const aiBtn = document.createElement("button");
+  aiBtn.className = "btn btn-ghost small-btn";
+  aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+  aiBtn.addEventListener("click", async () => {
+    aiBtn.disabled = true;
+    aiBtn.textContent = "分析中…";
+    try {
+      await apiFetch(`/api/items/${encodeURIComponent(item.id)}/analyze`, {
+        method: "POST",
+      });
+      showToast("AI 分析完成");
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+      aiBtn.disabled = false;
+      aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
+    }
+  });
+  actions.append(aiBtn);
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.className = "btn btn-ghost small-btn";
+  const nextStatus = item.status === "unread" ? "archived" : "unread";
+  toggleBtn.textContent = item.status === "unread" ? "标为已读" : "标为未读";
+  toggleBtn.addEventListener("click", async () => {
+    await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    showToast(nextStatus === "archived" ? "已标为已读" : "已标为未读");
+    loadItems();
+  });
+  actions.append(toggleBtn);
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn btn-ghost small-btn btn-danger";
+  delBtn.textContent = "删除";
+  delBtn.addEventListener("click", async () => {
+    if (!confirm("确定删除这条收藏吗？")) return;
+    await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+    showToast("已删除");
+    loadItems();
+  });
+  actions.append(delBtn);
+
+  card.append(actions);
+  return card;
+}
+
+function renderItems(append = false, newItems = []) {
   const grid = $("itemsGrid");
   const empty = $("emptyState");
-  grid.innerHTML = "";
   updateBatchButtons();
+
+  if (!append) {
+    grid.innerHTML = "";
+  }
 
   if (!state.items.length) {
     empty.hidden = false;
@@ -222,187 +412,48 @@ function renderItems() {
   }
   empty.hidden = true;
 
-  for (const item of state.items) {
-    const card = document.createElement("article");
-    card.className = "card";
-
-    const meta = document.createElement("div");
-    meta.className = "card-meta";
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    badge.textContent = PLATFORM_LABELS[item.platform] || item.platform;
-    const time = document.createElement("time");
-    time.textContent = formatTime(item.created_at);
-    meta.append(badge, time);
-    card.append(meta);
-
-    const title = document.createElement("h3");
-    title.className = "card-title";
-    if (item.url) {
-      const a = document.createElement("a");
-      a.href = item.url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = item.title || item.url;
-      title.append(a);
-    } else {
-      title.textContent = item.title || "未命名收藏";
-    }
-    card.append(title);
-
-    if (item.url) {
-      const urlEl = document.createElement("div");
-      urlEl.className = "card-url";
-      urlEl.textContent = item.url;
-      card.append(urlEl);
-    }
-
-    if (item.ai_summary) {
-      const aiBox = document.createElement("div");
-      aiBox.className = "ai-box";
-      const aiText = document.createElement("span");
-      aiText.className = "ai-text";
-      aiText.textContent = `✨ ${item.ai_summary}`;
-      aiBox.append(aiText);
-      card.append(aiBox);
-    }
-
-    if (item.note) {
-      const noteEl = document.createElement("p");
-      noteEl.className = "card-note";
-      noteEl.textContent = `📝 ${item.note}`;
-      card.append(noteEl);
-    }
-
-    if (item.has_image || item.cover_url) {
-      const imgUrl = item.has_image
-        ? `/api/items/${encodeURIComponent(item.id)}/image?token=${encodeURIComponent(state.token)}`
-        : `/api/items/${encodeURIComponent(item.id)}/cover?token=${encodeURIComponent(state.token)}`;
-      const img = document.createElement("img");
-      img.className = "card-thumb";
-      img.src = imgUrl;
-      img.alt = item.title || "封面缩略图";
-      img.loading = "lazy";
-      img.addEventListener("error", () => img.remove());
-      img.addEventListener("click", () => {
-        $("lightboxTitle").textContent = item.title || "图片预览";
-        $("lightboxImg").src = imgUrl;
-        $("lightboxDialog").showModal();
-      });
-      card.append(img);
-    }
-
-    if (item.ai_ocr) {
-      const details = document.createElement("details");
-      details.className = "ai-ocr";
-      const summary = document.createElement("summary");
-      summary.textContent = "🔍 识别文字 (OCR)";
-      const pre = document.createElement("pre");
-      pre.textContent = item.ai_ocr;
-      details.append(summary, pre);
-      card.append(details);
-    }
-
-    const tagList = (item.tags || "")
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (tagList.length) {
-      const tagsWrap = document.createElement("div");
-      tagsWrap.className = "card-tags";
-      for (const t of tagList) {
-        const pill = document.createElement("button");
-        pill.type = "button";
-        pill.className = `tag-pill${state.tag === t ? " active" : ""}`;
-        pill.textContent = `#${t}`;
-        pill.addEventListener("click", () => selectTag(t));
-        tagsWrap.append(pill);
-      }
-      card.append(tagsWrap);
-    }
-
-    const actions = document.createElement("div");
-    actions.className = "card-actions";
-
-    if (item.url) {
-      const copyBtn = document.createElement("button");
-      copyBtn.className = "btn btn-ghost small-btn";
-      copyBtn.textContent = "复制链接";
-      copyBtn.addEventListener("click", () => copyText(item.url, "已复制链接"));
-      actions.append(copyBtn);
-    }
-
-    const editBtn = document.createElement("button");
-    editBtn.className = "btn btn-ghost small-btn";
-    editBtn.textContent = "编辑";
-    editBtn.addEventListener("click", () => openEditModal(item));
-    actions.append(editBtn);
-
-    const aiBtn = document.createElement("button");
-    aiBtn.className = "btn btn-ghost small-btn";
-    aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
-    aiBtn.addEventListener("click", async () => {
-      aiBtn.disabled = true;
-      aiBtn.textContent = "分析中…";
-      try {
-        await apiFetch(`/api/items/${encodeURIComponent(item.id)}/analyze`, {
-          method: "POST",
-        });
-        showToast("AI 分析完成");
-        loadItems();
-      } catch (err) {
-        showToast(err.message);
-        aiBtn.disabled = false;
-        aiBtn.textContent = item.ai_summary || item.ai_ocr ? "重新分析" : "✨ AI 分析";
-      }
-    });
-    actions.append(aiBtn);
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.className = "btn btn-ghost small-btn";
-    const nextStatus = item.status === "unread" ? "archived" : "unread";
-    toggleBtn.textContent = item.status === "unread" ? "标为已读" : "标为未读";
-    toggleBtn.addEventListener("click", async () => {
-      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      showToast(nextStatus === "archived" ? "已标为已读" : "已标为未读");
-      loadItems();
-    });
-    actions.append(toggleBtn);
-
-    const delBtn = document.createElement("button");
-    delBtn.className = "btn btn-ghost small-btn btn-danger";
-    delBtn.textContent = "删除";
-    delBtn.addEventListener("click", async () => {
-      if (!confirm("确定删除这条收藏吗？")) return;
-      await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-      showToast("已删除");
-      loadItems();
-    });
-    actions.append(delBtn);
-
-    card.append(actions);
-    grid.append(card);
+  const listToRender = append ? newItems : state.items;
+  const fragment = document.createDocumentFragment();
+  for (const item of listToRender) {
+    fragment.append(createCardElement(item));
   }
+  grid.append(fragment);
 }
 
-async function loadItems() {
+async function loadItems(append = false) {
+  if (append && (state.loadingMore || !state.hasMore)) return;
+
+  if (append) {
+    state.loadingMore = true;
+    updateBatchButtons();
+  } else {
+    state.offset = 0;
+  }
+
   try {
     const params = new URLSearchParams({
       status: state.status,
       platform: state.platform,
+      limit: String(PAGE_SIZE),
+      offset: String(state.offset),
     });
     if (state.tag) params.set("tag", state.tag);
     if (state.q) params.set("q", state.q);
+
     const data = await apiFetch(`/api/items?${params.toString()}`);
-    state.items = data.items || [];
+    const fetched = data.items || [];
+    state.total = Number(data.total ?? fetched.length);
+    state.hasMore = Boolean(data.has_more);
+    state.items = append ? [...state.items, ...fetched] : fetched;
+    state.offset = state.items.length;
+
     renderCounts(data.counts);
-    renderItems();
+    renderItems(append, fetched);
   } catch (err) {
     showToast(err.message);
+  } finally {
+    state.loadingMore = false;
+    updateBatchButtons();
   }
 }
 
@@ -462,6 +513,7 @@ function applyLayoutMode(mode) {
 }
 
 function showApp() {
+  state.authenticated = true;
   $("authView").hidden = true;
   $("appView").hidden = false;
   $("apiEndpointCode").textContent = `${location.origin}/api/collect`;
@@ -469,9 +521,11 @@ function showApp() {
   loadItems();
 }
 
-function logout() {
-  state.token = "";
-  localStorage.removeItem(TOKEN_KEY);
+async function logout() {
+  state.authenticated = false;
+  try {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  } catch {}
   showAuthMode(false);
 }
 
@@ -492,7 +546,7 @@ function showAuthMode(isSetup) {
   $("authSubtitle").textContent = isSetup
     ? "首次初始化 · 设置你的访问密码"
     : "输入访问密码以打开收藏夹";
-  $("tokenInput").placeholder = isSetup ? "设置登录密码（至少 4 位）..." : "输入访问密码...";
+  $("tokenInput").placeholder = isSetup ? "设置登录密码（至少 6 位）..." : "输入访问密码...";
   $("tokenInput").autocomplete = isSetup ? "new-password" : "current-password";
   $("setupConfirmInput").hidden = !isSetup;
   $("setupConfirmInput").required = isSetup;
@@ -503,6 +557,11 @@ function showAuthMode(isSetup) {
 }
 
 async function init() {
+  // Clean up any legacy localStorage token from earlier versions
+  try {
+    localStorage.removeItem("clipbox_api_token");
+  } catch {}
+
   ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog"].forEach((id) =>
     setupDialogLightDismiss($(id))
   );
@@ -515,23 +574,22 @@ async function init() {
     try {
       if (state.isSetupMode) {
         const confirmPwd = $("setupConfirmInput").value.trim();
-        if (password.length < 4) {
-          throw new Error("登录密码长度至少需要 4 位");
+        if (password.length < 6) {
+          throw new Error("登录密码长度至少需要 6 位");
         }
         if (password !== confirmPwd) {
           throw new Error("两次输入的密码不一致");
         }
         const res = await fetch("/api/auth/setup", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ password }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.sessionToken) {
+        if (!res.ok) {
           throw new Error(data.error || "初始化失败");
         }
-        state.token = data.sessionToken;
-        localStorage.setItem(TOKEN_KEY, state.token);
         $("tokenInput").value = "";
         $("setupConfirmInput").value = "";
         showApp();
@@ -541,6 +599,7 @@ async function init() {
 
       const res = await fetch("/api/auth/login", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password }),
       });
@@ -549,15 +608,12 @@ async function init() {
         showAuthMode(true);
         return;
       }
-      if (!res.ok || !data.sessionToken) {
+      if (!res.ok) {
         throw new Error(data.error || "密码不正确");
       }
-      state.token = data.sessionToken;
-      localStorage.setItem(TOKEN_KEY, state.token);
       $("tokenInput").value = "";
       showApp();
     } catch (err) {
-      state.token = "";
       errEl.textContent = err.message || "验证失败";
       errEl.hidden = false;
     }
@@ -585,6 +641,21 @@ async function init() {
     }
   });
   syncThemeUI();
+
+  $("loadMoreBtn")?.addEventListener("click", () => loadItems(true));
+
+  if ("IntersectionObserver" in window && $("loadMoreWrap")) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && state.authenticated && state.hasMore && !state.loadingMore) {
+          loadItems(true);
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe($("loadMoreWrap"));
+  }
+
   $("batchReadBtn")?.addEventListener("click", async () => {
     if (!confirm("确定将当前筛选出的未读内容全部标为已读吗？")) return;
     const btn = $("batchReadBtn");
@@ -633,7 +704,7 @@ async function init() {
     }
   });
 
-  $("refreshBtn").addEventListener("click", loadItems);
+  $("refreshBtn").addEventListener("click", () => loadItems(false));
   $("openAddBtn").addEventListener("click", () => $("addDialog").showModal());
   $("openSettingsBtn").addEventListener("click", () => {
     closeDrawer();
@@ -683,6 +754,10 @@ async function init() {
     e.preventDefault();
     const pwd = $("settingsNewPassword").value.trim();
     const confirmPwd = $("settingsConfirmPassword").value.trim();
+    if (pwd.length < 6) {
+      showToast("登录密码长度至少需要 6 位");
+      return;
+    }
     if (pwd !== confirmPwd) {
       showToast("两次输入的密码不一致");
       return;
@@ -697,7 +772,7 @@ async function init() {
       });
       $("settingsNewPassword").value = "";
       $("settingsConfirmPassword").value = "";
-      showToast("登录密码已更新");
+      showToast("登录密码已更新，其他设备会话已自动失效");
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -796,7 +871,7 @@ async function init() {
 
   // Global paste shortcut for quick desktop capture (links or screenshots)
   window.addEventListener("paste", async (e) => {
-    if (!state.token) return;
+    if (!state.authenticated) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
 
@@ -839,7 +914,7 @@ async function init() {
     }
   });
 
-  const statusData = await fetch("/api/auth/status")
+  const statusData = await fetch("/api/auth/status", { credentials: "same-origin" })
     .then((r) => r.json())
     .catch(() => ({ initialized: true }));
 
@@ -848,14 +923,14 @@ async function init() {
     return;
   }
 
-  if (state.token) {
-    try {
-      await apiFetch("/api/auth/verify");
+  try {
+    const verifyRes = await fetch("/api/auth/verify", { credentials: "same-origin" });
+    if (verifyRes.ok) {
       showApp();
       return;
-    } catch {
-      // fall through to auth view
     }
+  } catch {
+    // fall through to auth view
   }
   showAuthMode(false);
 }

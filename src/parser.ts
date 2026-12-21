@@ -23,6 +23,21 @@ function cleanUrl(raw: string): string {
   return raw.replace(/[，。！？；：、,.!?;:）】\]]+$/g, "").trim();
 }
 
+export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = cleanUrl(raw);
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function detectPlatform(url: string | null, hasImage: boolean): Platform {
   if (!url) {
     return hasImage ? "image" : "text";
@@ -83,11 +98,11 @@ export function parseShareInput(input: {
   let extractedUrl: string | null = null;
   if (explicitUrl) {
     const match = explicitUrl.match(URL_REGEX);
-    extractedUrl = match ? cleanUrl(match[0]) : cleanUrl(explicitUrl);
+    extractedUrl = sanitizeHttpUrl(match ? match[0] : explicitUrl);
   } else if (rawText) {
     const match = rawText.match(URL_REGEX);
     if (match) {
-      extractedUrl = cleanUrl(match[0]);
+      extractedUrl = sanitizeHttpUrl(match[0]);
     }
   }
 

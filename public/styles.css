@@ -673,6 +673,12 @@ textarea {
   padding: 64px 24px;
 }
 
+.load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 20px 0 8px;
+}
+
 .empty-title {
   font-size: 18px;
   font-weight: 600;
