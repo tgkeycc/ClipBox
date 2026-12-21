@@ -1,5 +1,5 @@
 import { analyzeImageWithAI, analyzeTextOrLinkWithAI } from "./ai";
-import { fetchPageMetadata, parseShareInput, type Platform } from "./parser";
+import { fetchPageMetadata, normalizeUrlForDedup, parseShareInput, type Platform } from "./parser";
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
@@ -472,10 +472,28 @@ async function runItemEnrichment(env: Env, id: string): Promise<void> {
     }
   }
 
+  // Conditional update so concurrent user edits to title/tags are never overwritten by background AI
   await env.DB.prepare(
-    `UPDATE items SET title = ?, ai_summary = ?, ai_ocr = ?, cover_url = ?, tags = ?, updated_at = ? WHERE id = ?`
+    `UPDATE items
+     SET title = CASE WHEN title = ? THEN ? ELSE title END,
+         ai_summary = ?,
+         ai_ocr = ?,
+         cover_url = CASE WHEN ? != '' THEN ? ELSE cover_url END,
+         tags = CASE WHEN tags = '' THEN ? ELSE tags END,
+         updated_at = ?
+     WHERE id = ?`
   )
-    .bind(nextTitle, nextSummary, nextOcr, nextCover, nextTags, Date.now(), id)
+    .bind(
+      row.title,
+      nextTitle,
+      nextSummary,
+      nextOcr,
+      nextCover,
+      nextCover,
+      nextTags,
+      Date.now(),
+      id
+    )
     .run();
 }
 
@@ -483,17 +501,6 @@ async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return bytesToHex(new Uint8Array(digest));
-}
-
-function normalizeUrlForDedup(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = "";
-    const pathname = u.pathname.replace(/\/+$/, "") || "/";
-    return `${u.protocol}//${u.hostname.toLowerCase()}${pathname}${u.search}`;
-  } catch {
-    return rawUrl.trim();
-  }
 }
 
 async function computeContentHash(input: {
@@ -1203,8 +1210,24 @@ export default {
       }
 
       if (url.pathname === "/api/settings" && request.method === "GET") {
-        const apiToken = await getOrCreateApiToken(env);
-        return jsonResponse({ api_token: apiToken });
+        const [apiToken, statsRow] = await Promise.all([
+          getOrCreateApiToken(env),
+          env.DB.prepare(
+            `SELECT COUNT(*) AS item_count,
+                    COUNT(image_data) AS image_count,
+                    COALESCE(SUM(LENGTH(image_data)), 0) AS image_bytes
+             FROM items`
+          ).first<{ item_count: number; image_count: number; image_bytes: number }>(),
+        ]);
+        return jsonResponse({
+          api_token: apiToken,
+          storage: {
+            item_count: Number(statsRow?.item_count ?? 0),
+            image_count: Number(statsRow?.image_count ?? 0),
+            image_bytes: Number(statsRow?.image_bytes ?? 0),
+            limit_bytes: 500 * 1024 * 1024,
+          },
+        });
       }
 
       if (url.pathname === "/api/settings" && request.method === "PATCH") {
@@ -1214,8 +1237,8 @@ export default {
 
         if (typeof body.api_token === "string") {
           const nextToken = body.api_token.trim();
-          if (nextToken.length < 6) {
-            return jsonResponse({ error: "API_TOKEN 长度至少需要 6 位" }, 400);
+          if (nextToken.length < 16) {
+            return jsonResponse({ error: "API_TOKEN 长度至少需要 16 位" }, 400);
           }
           await setSetting(env, "api_token", nextToken);
           changed = true;

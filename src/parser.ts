@@ -38,6 +38,59 @@ export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
+const TRACKING_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "xsec_token",
+  "xsec_source",
+  "share_source",
+  "app_platform",
+  "app_version",
+  "share_from_user_hidden",
+  "xhsshare",
+  "spm_id_from",
+  "vd_source",
+  "share_medium",
+  "share_plat",
+  "share_tag",
+  "from",
+  "isappinstalled",
+  "chksm",
+  "scene",
+]);
+
+const X_TRACKING_PARAMS = new Set(["s", "t", "a"]);
+
+export function normalizeUrlForDedup(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.hash = "";
+    const host = u.hostname.toLowerCase();
+    const isXHost = host === "x.com" || host.endsWith(".x.com") || host.includes("twitter.com");
+    const kept: Array<[string, string]> = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      const lower = k.toLowerCase();
+      if (
+        lower.startsWith("utm_") ||
+        TRACKING_PARAMS.has(lower) ||
+        (isXHost && X_TRACKING_PARAMS.has(lower))
+      ) {
+        continue;
+      }
+      kept.push([k, v]);
+    }
+    kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const search = kept.length ? `?${new URLSearchParams(kept).toString()}` : "";
+    const pathname = u.pathname.replace(/\/+$/, "") || "/";
+    return `${u.protocol}//${host}${pathname}${search}`;
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
 export function detectPlatform(url: string | null, hasImage: boolean): Platform {
   if (!url) {
     return hasImage ? "image" : "text";

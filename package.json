@@ -10,6 +10,7 @@
     "deploy:mine": "wrangler d1 migrations apply DB --remote -c wrangler.local.jsonc && wrangler deploy -c wrangler.local.jsonc",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },

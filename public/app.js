@@ -529,12 +529,25 @@ async function logout() {
   showAuthMode(false);
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 async function openSettingsModal() {
   try {
     const data = await apiFetch("/api/settings");
     $("settingsApiToken").value = data.api_token || "";
     $("settingsNewPassword").value = "";
     $("settingsConfirmPassword").value = "";
+    if (data.storage) {
+      const used = Number(data.storage.image_bytes || 0);
+      const limit = Number(data.storage.limit_bytes || 500 * 1024 * 1024);
+      const pct = Math.min(100, Math.max(used > 0 ? 1 : 0, (used / limit) * 100));
+      $("storageText").textContent = `${formatBytes(used)} / 500 MB（共 ${data.storage.item_count} 条，含 ${data.storage.image_count} 张截图）`;
+      $("storageBar").style.width = `${pct.toFixed(1)}%`;
+    }
     $("settingsDialog").showModal();
   } catch (err) {
     showToast(err.message);

@@ -260,7 +260,7 @@
           <label class="field">
             <span>API_TOKEN（供 iOS 快捷指令上传使用）</span>
             <div class="inline-input-row">
-              <input id="settingsApiToken" type="text" placeholder="输入自定义 API_TOKEN（至少 6 位）" required />
+              <input id="settingsApiToken" type="text" placeholder="输入自定义 API_TOKEN（至少 16 位）" required />
               <button type="button" class="btn btn-ghost small-btn" id="copyApiTokenBtn">复制</button>
               <button type="button" class="btn btn-ghost small-btn" id="genApiTokenBtn">随机</button>
             </div>
@@ -286,6 +286,19 @@
             <button type="submit" class="btn btn-primary small-btn" id="savePasswordBtn">保存登录密码</button>
           </div>
         </form>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="storage-header">
+            <span>D1 免费存储用量（截图）</span>
+            <span id="storageText" class="muted small-text">加载中…</span>
+          </div>
+          <div class="storage-track" aria-hidden="true">
+            <div id="storageBar" class="storage-bar"></div>
+          </div>
+          <p class="muted small-text">Cloudflare D1 免费单库上限 500 MB；看完的截图可标为已读后定期「清空已读」释放空间。</p>
+        </div>
       </div>
     </dialog>
 
