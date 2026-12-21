@@ -275,7 +275,11 @@
 
         <form id="passwordForm" class="settings-section">
           <label class="field">
-            <span>修改网页登录密码</span>
+            <span>当前登录密码</span>
+            <input id="settingsCurrentPassword" type="password" placeholder="输入当前登录密码" autocomplete="current-password" required />
+          </label>
+          <label class="field">
+            <span>新登录密码</span>
             <input id="settingsNewPassword" type="password" placeholder="输入新登录密码（至少 6 位）" autocomplete="new-password" required />
           </label>
           <label class="field">
@@ -295,7 +299,9 @@
             <span id="storageText" class="muted small-text">加载中…</span>
           </div>
           <div class="storage-track" aria-hidden="true">
-            <div id="storageBar" class="storage-bar"></div>
+            <svg class="storage-svg" width="100%" height="8">
+              <rect id="storageBar" class="storage-bar" x="0" y="0" width="0%" height="100%" rx="4"></rect>
+            </svg>
           </div>
           <p class="muted small-text">Cloudflare D1 免费单库上限 500 MB；看完的截图可标为已读后定期「清空已读」释放空间。</p>
         </div>

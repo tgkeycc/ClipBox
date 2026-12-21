@@ -23,6 +23,95 @@ function cleanUrl(raw: string): string {
   return raw.replace(/[，。！？；：、,.!?;:）】\]]+$/g, "").trim();
 }
 
+function isBlockedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd")
+  ) {
+    return true;
+  }
+
+  // Check IPv4 private / loopback / link-local ranges
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [, a, b] = ipv4Match.map(Number);
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function detectImageMimeFromBytes(bytes: Uint8Array): string | null {
+  if (bytes.byteLength < 12) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  // GIF87a / GIF89a
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return "image/gif";
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  // ISO BMFF (ftyp at offset 4..7): ONLY allow AVIF (avif / avis), reject MP4/MOV/HEIC
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand === "avif" || brand === "avis") {
+      return "image/avif";
+    }
+    return null;
+  }
+  return null;
+}
+
 export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = cleanUrl(raw);
@@ -30,6 +119,9 @@ export function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (isBlockedHost(parsed.hostname)) {
       return null;
     }
     return parsed.toString();
@@ -228,6 +320,7 @@ function resolveCoverUrl(raw: string | undefined | null, baseUrl: string): strin
   try {
     const resolved = new URL(cleaned, baseUrl);
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return "";
+    if (isBlockedHost(resolved.hostname)) return "";
     return resolved.toString();
   } catch {
     return "";

@@ -1,53 +1,28 @@
 import { Buffer } from "node:buffer";
 import { analyzeImageWithAI, analyzeTextOrLinkWithAI } from "./ai";
-import { fetchPageMetadata, normalizeUrlForDedup, parseShareInput, type Platform } from "./parser";
+import {
+  detectImageMimeFromBytes,
+  fetchPageMetadata,
+  normalizeUrlForDedup,
+  parseShareInput,
+  type Platform,
+} from "./parser";
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
   "image/png",
   "image/gif",
   "image/webp",
-  "image/heic",
   "image/avif",
 ]);
 
-function detectImageMimeFromBytes(bytes: Uint8Array): string | null {
-  if (bytes.byteLength < 12) return null;
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
-    return "image/png";
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38)
-    return "image/gif";
-  if (
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return "image/webp";
-  }
-  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70)
-    return "image/heic";
-  return null;
-}
-
-function resolveSafeImageMime(bytes: Uint8Array, declaredMime?: string | null): string | null {
+function resolveSafeImageMime(bytes: Uint8Array): string | null {
   const detected = detectImageMimeFromBytes(bytes);
-  if (detected && ALLOWED_IMAGE_MIMES.has(detected)) {
-    return detected;
-  }
-  const normalized = (declaredMime || "").split(";")[0].trim().toLowerCase();
-  if (normalized && ALLOWED_IMAGE_MIMES.has(normalized)) {
-    return normalized;
-  }
-  return null;
+  return detected && ALLOWED_IMAGE_MIMES.has(detected) ? detected : null;
 }
 
 const MAX_IMAGE_BYTES = 950 * 1024; // 950 KB (safely under D1's 1 MB row limit)
+const MAX_COVER_BYTES = 10 * 1024 * 1024; // 10 MB cap for proxied cover thumbnails
 const SESSION_COOKIE_NAME = "cb_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const PBKDF2_ITERATIONS = 40_000;
@@ -331,7 +306,27 @@ function extractHeaderToken(request: Request): string {
   return headerToken ? headerToken.trim() : "";
 }
 
-async function isSessionAuthorized(request: Request, env: Env): Promise<boolean> {
+function isSameOriginMutation(request: Request, url: URL): boolean {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") {
+    return true;
+  }
+  // Requests authenticated via explicit Authorization / X-Api-Token header (e.g. iOS Shortcuts) are not vulnerable to browser Cookie CSRF
+  if (extractHeaderToken(request)) {
+    return true;
+  }
+  const origin = request.headers.get("Origin");
+  if (origin) {
+    return origin === url.origin;
+  }
+  const secFetchSite = request.headers.get("Sec-Fetch-Site");
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  return true;
+}
+
+async function isSessionAuthorized(request: Request, url: URL, env: Env): Promise<boolean> {
+  if (!isSameOriginMutation(request, url)) return false;
   const secret = await getSetting(env, "session_secret");
   if (!secret) return false;
   const cookieToken = parseCookie(request, SESSION_COOKIE_NAME);
@@ -345,22 +340,25 @@ async function isSessionAuthorized(request: Request, env: Env): Promise<boolean>
   return false;
 }
 
-async function isCollectAuthorized(request: Request, env: Env): Promise<boolean> {
+async function isCollectAuthorized(request: Request, url: URL, env: Env): Promise<boolean> {
   const settings = await getSettingsMap(env, ["session_secret", "api_token"]);
+  const headerToken = extractHeaderToken(request);
+  if (headerToken) {
+    if (settings.session_secret && (await verifySessionToken(headerToken, settings.session_secret))) {
+      return true;
+    }
+    if (settings.api_token && (await verifyToken(headerToken, settings.api_token))) {
+      return true;
+    }
+    return false;
+  }
+  if (!isSameOriginMutation(request, url)) return false;
   const cookieToken = parseCookie(request, SESSION_COOKIE_NAME);
   if (
     cookieToken &&
     settings.session_secret &&
     (await verifySessionToken(cookieToken, settings.session_secret))
   ) {
-    return true;
-  }
-  const headerToken = extractHeaderToken(request);
-  if (!headerToken) return false;
-  if (settings.session_secret && (await verifySessionToken(headerToken, settings.session_secret))) {
-    return true;
-  }
-  if (settings.api_token && (await verifyToken(headerToken, settings.api_token))) {
     return true;
   }
   return false;
@@ -564,9 +562,9 @@ async function handleCollect(
       }
       if (fileEntry.size > 0) {
         const bytes = new Uint8Array(await fileEntry.arrayBuffer());
-        const safeMime = resolveSafeImageMime(bytes, fileEntry.type);
+        const safeMime = resolveSafeImageMime(bytes);
         if (!safeMime) {
-          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
         }
         imageBytes = bytes;
         imageMime = safeMime;
@@ -598,11 +596,9 @@ async function handleCollect(
           413
         );
       }
-      const declared =
-        typeof body.image_mime === "string" && body.image_mime ? body.image_mime : decoded.mime;
-      const safeMime = resolveSafeImageMime(decoded.bytes, declared);
+      const safeMime = resolveSafeImageMime(decoded.bytes);
       if (!safeMime) {
-        return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+        return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
       }
       imageBytes = decoded.bytes;
       imageMime = safeMime;
@@ -625,9 +621,9 @@ async function handleCollect(
         );
       }
       if (buf.byteLength > 0) {
-        const safeMime = resolveSafeImageMime(bytes, contentType);
+        const safeMime = resolveSafeImageMime(bytes);
         if (!safeMime) {
-          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/HEIC）" }, 415);
+          return jsonResponse({ error: "不支持的图片格式（仅支持 JPEG/PNG/GIF/WEBP/AVIF）" }, 415);
         }
         imageBytes = bytes;
         imageMime = safeMime;
@@ -892,7 +888,7 @@ async function handleGetImage(id: string, env: Env): Promise<Response> {
     return jsonResponse({ error: "Image not found" }, 404);
   }
 
-  const safeMime = resolveSafeImageMime(bytes, row.mime) || "application/octet-stream";
+  const safeMime = resolveSafeImageMime(bytes) || "application/octet-stream";
 
   return new Response(bytes, {
     headers: {
@@ -940,6 +936,11 @@ async function handleGetCover(id: string, env: Env, ctx: ExecutionContext): Prom
     });
     if (!res.ok || !res.body) {
       return jsonResponse({ error: "Cover unavailable" }, 502);
+    }
+    const contentLength = Number(res.headers.get("content-length") || 0);
+    if (contentLength > MAX_COVER_BYTES) {
+      await res.body.cancel();
+      return jsonResponse({ error: "Cover image too large" }, 502);
     }
     const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (!contentType.startsWith("image/") || contentType === "image/svg+xml") {
@@ -1092,23 +1093,60 @@ async function handleDeleteItem(id: string, env: Env): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
-interface LoginFailState {
-  count: number;
-  lockedUntil: number;
+function getClientIp(request: Request): string {
+  return (request.headers.get("CF-Connecting-IP") || "local").trim().slice(0, 64);
 }
 
-async function getLoginFailState(env: Env): Promise<LoginFailState> {
-  const raw = await getSetting(env, "login_fail_state");
-  if (!raw) return { count: 0, lockedUntil: 0 };
-  try {
-    const parsed = JSON.parse(raw) as Partial<LoginFailState>;
-    return {
-      count: Number(parsed.count ?? 0),
-      lockedUntil: Number(parsed.lockedUntil ?? 0),
-    };
-  } catch {
-    return { count: 0, lockedUntil: 0 };
-  }
+async function getIpLockRemainingSeconds(env: Env, ip: string, now: number): Promise<number> {
+  const row = await env.DB.prepare(
+    "SELECT locked_until FROM login_attempts WHERE ip = ?"
+  )
+    .bind(ip)
+    .first<{ locked_until: number }>();
+  if (!row || row.locked_until <= now) return 0;
+  return Math.ceil((row.locked_until - now) / 1000);
+}
+
+async function recordIpAuthFailure(
+  env: Env,
+  ctx: ExecutionContext,
+  ip: string,
+  now: number
+): Promise<{ locked: boolean; remainingAttempts: number }> {
+  const row = await env.DB.prepare(
+    `INSERT INTO login_attempts (ip, fail_count, locked_until, updated_at)
+     VALUES (?1, 1, 0, ?2)
+     ON CONFLICT(ip) DO UPDATE SET
+       fail_count = CASE
+         WHEN login_attempts.locked_until > ?2 THEN login_attempts.fail_count
+         WHEN login_attempts.fail_count + 1 >= ?3 THEN 0
+         ELSE login_attempts.fail_count + 1
+       END,
+       locked_until = CASE
+         WHEN login_attempts.locked_until > ?2 THEN login_attempts.locked_until
+         WHEN login_attempts.fail_count + 1 >= ?3 THEN ?2 + ?4
+         ELSE 0
+       END,
+       updated_at = ?2
+     RETURNING fail_count, locked_until`
+  )
+    .bind(ip, now, MAX_LOGIN_FAILURES, LOGIN_LOCK_MS)
+    .first<{ fail_count: number; locked_until: number }>();
+
+  // Opportunistically prune stale records older than 24h
+  ctx.waitUntil(
+    env.DB.prepare("DELETE FROM login_attempts WHERE updated_at < ?")
+      .bind(now - 24 * 60 * 60 * 1000)
+      .run()
+  );
+
+  const locked = Boolean(row && row.locked_until > now);
+  const remainingAttempts = locked ? 0 : Math.max(0, MAX_LOGIN_FAILURES - Number(row?.fail_count ?? 1));
+  return { locked, remainingAttempts };
+}
+
+async function clearIpAuthFailures(env: Env, ip: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM login_attempts WHERE ip = ?").bind(ip).run();
 }
 
 export default {
@@ -1130,12 +1168,18 @@ export default {
       }
 
       if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+        if (!isSameOriginMutation(request, url)) {
+          return jsonResponse({ error: "Forbidden" }, 403);
+        }
         return jsonResponse({ ok: true }, 200, {
           "Set-Cookie": buildSessionCookie("", url, 0),
         });
       }
 
       if (url.pathname === "/api/auth/setup" && request.method === "POST") {
+        if (!isSameOriginMutation(request, url)) {
+          return jsonResponse({ error: "Forbidden" }, 403);
+        }
         const existingHash = await getSetting(env, "login_password_hash");
         if (existingHash) {
           return jsonResponse({ error: "系统已完成初始化，请直接登录" }, 409);
@@ -1160,17 +1204,20 @@ export default {
       }
 
       if (url.pathname === "/api/auth/login" && request.method === "POST") {
+        if (!isSameOriginMutation(request, url)) {
+          return jsonResponse({ error: "Forbidden" }, 403);
+        }
         const storedHash = await getSetting(env, "login_password_hash");
         if (!storedHash) {
           return jsonResponse({ error: "尚未初始化，请先设置登录密码", needs_setup: true }, 400);
         }
 
         const now = Date.now();
-        const failState = await getLoginFailState(env);
-        if (failState.lockedUntil > now) {
-          const waitSec = Math.ceil((failState.lockedUntil - now) / 1000);
+        const clientIp = getClientIp(request);
+        const waitSec = await getIpLockRemainingSeconds(env, clientIp, now);
+        if (waitSec > 0) {
           return jsonResponse(
-            { error: `登录失败次数过多，请 ${waitSec} 秒后再试` },
+            { error: `当前 IP 登录失败次数过多，请 ${waitSec} 秒后再试` },
             429
           );
         }
@@ -1183,28 +1230,17 @@ export default {
 
         const check = await verifyPasswordHash(password, storedHash);
         if (!check.valid) {
-          const nextCount = failState.count + 1;
-          const nextLockedUntil = nextCount >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCK_MS : 0;
-          await setSetting(
-            env,
-            "login_fail_state",
-            JSON.stringify({
-              count: nextLockedUntil ? 0 : nextCount,
-              lockedUntil: nextLockedUntil,
-            })
-          );
-          if (nextLockedUntil) {
-            return jsonResponse({ error: "连续输错 5 次密码，已锁定 5 分钟" }, 429);
+          const failure = await recordIpAuthFailure(env, ctx, clientIp, now);
+          if (failure.locked) {
+            return jsonResponse({ error: "连续输错 5 次密码，当前 IP 已锁定 5 分钟" }, 429);
           }
           return jsonResponse(
-            { error: `密码不正确（还可尝试 ${MAX_LOGIN_FAILURES - nextCount} 次）` },
+            { error: `密码不正确（还可尝试 ${failure.remainingAttempts} 次）` },
             401
           );
         }
 
-        if (failState.count > 0 || failState.lockedUntil > 0) {
-          await setSetting(env, "login_fail_state", JSON.stringify({ count: 0, lockedUntil: 0 }));
-        }
+        ctx.waitUntil(clearIpAuthFailures(env, clientIp));
         if (check.needsUpgrade) {
           ctx.waitUntil(
             hashPassword(password).then((upgraded) =>
@@ -1222,7 +1258,7 @@ export default {
 
       // POST /api/collect accepts either Web session OR scoped shortcut API_TOKEN
       if (url.pathname === "/api/collect" && request.method === "POST") {
-        const canCollect = await isCollectAuthorized(request, env);
+        const canCollect = await isCollectAuthorized(request, url, env);
         if (!canCollect) {
           return jsonResponse({ error: "Unauthorized" }, 401);
         }
@@ -1230,7 +1266,7 @@ export default {
       }
 
       // All other management/read endpoints require an authenticated Web session (API_TOKEN is NOT allowed)
-      const isAuthed = await isSessionAuthorized(request, env);
+      const isAuthed = await isSessionAuthorized(request, url, env);
       if (!isAuthed) {
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
@@ -1265,26 +1301,57 @@ export default {
         let changed = false;
         let newCookieHeader: string | undefined;
 
+        // Verify new_password first before mutating anything
+        if (typeof body.new_password === "string") {
+          const currentPassword =
+            typeof body.current_password === "string" ? body.current_password.trim() : "";
+          const nextPassword = body.new_password.trim();
+
+          if (!currentPassword) {
+            return jsonResponse({ error: "修改密码前请输入当前登录密码" }, 400);
+          }
+          if (nextPassword.length < 6) {
+            return jsonResponse({ error: "新登录密码长度至少需要 6 位" }, 400);
+          }
+
+          const now = Date.now();
+          const clientIp = getClientIp(request);
+          const waitSec = await getIpLockRemainingSeconds(env, clientIp, now);
+          if (waitSec > 0) {
+            return jsonResponse({ error: `密码验证失败次数过多，请 ${waitSec} 秒后再试` }, 429);
+          }
+
+          const storedHash = await getSetting(env, "login_password_hash");
+          if (!storedHash) {
+            return jsonResponse({ error: "尚未初始化登录密码" }, 400);
+          }
+          const check = await verifyPasswordHash(currentPassword, storedHash);
+          if (!check.valid) {
+            const failure = await recordIpAuthFailure(env, ctx, clientIp, now);
+            if (failure.locked) {
+              return jsonResponse({ error: "连续输错 5 次当前密码，当前 IP 已锁定 5 分钟" }, 429);
+            }
+            return jsonResponse(
+              { error: `当前密码不正确（还可尝试 ${failure.remainingAttempts} 次）` },
+              401
+            );
+          }
+
+          ctx.waitUntil(clearIpAuthFailures(env, clientIp));
+          const hash = await hashPassword(nextPassword);
+          await setSetting(env, "login_password_hash", hash);
+          const newSecret = await rotateSessionSecret(env);
+          const freshSession = await signSessionToken(newSecret);
+          newCookieHeader = buildSessionCookie(freshSession, url);
+          changed = true;
+        }
+
         if (typeof body.api_token === "string") {
           const nextToken = body.api_token.trim();
           if (nextToken.length < 16) {
             return jsonResponse({ error: "API_TOKEN 长度至少需要 16 位" }, 400);
           }
           await setSetting(env, "api_token", nextToken);
-          changed = true;
-        }
-
-        if (typeof body.new_password === "string") {
-          const nextPassword = body.new_password.trim();
-          if (nextPassword.length < 6) {
-            return jsonResponse({ error: "登录密码长度至少需要 6 位" }, 400);
-          }
-          const hash = await hashPassword(nextPassword);
-          await setSetting(env, "login_password_hash", hash);
-          // Rotate session secret so all old sessions on other devices are immediately invalidated
-          const newSecret = await rotateSessionSecret(env);
-          const freshSession = await signSessionToken(newSecret);
-          newCookieHeader = buildSessionCookie(freshSession, url);
           changed = true;
         }
 

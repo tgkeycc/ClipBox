@@ -676,12 +676,14 @@ textarea {
   overflow: hidden;
 }
 
-.storage-bar {
+.storage-svg {
+  display: block;
+  width: 100%;
   height: 100%;
-  width: 0%;
-  background: var(--accent);
-  border-radius: 999px;
-  transition: width 0.25s ease;
+}
+
+.storage-bar {
+  fill: var(--accent);
 }
 
 .card-actions {

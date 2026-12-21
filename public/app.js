@@ -294,8 +294,10 @@ function createCardElement(item) {
     img.loading = "lazy";
     img.addEventListener("error", () => img.remove());
     img.addEventListener("click", () => {
+      const lbImg = $("lightboxImg");
+      lbImg.removeAttribute("src");
       $("lightboxTitle").textContent = item.title || "图片预览";
-      $("lightboxImg").src = imgUrl;
+      lbImg.src = imgUrl;
       $("lightboxDialog").showModal();
     });
     card.append(img);
@@ -541,6 +543,7 @@ async function openSettingsModal() {
   try {
     const data = await apiFetch("/api/settings");
     $("settingsApiToken").value = data.api_token || "";
+    $("settingsCurrentPassword").value = "";
     $("settingsNewPassword").value = "";
     $("settingsConfirmPassword").value = "";
     if (data.storage) {
@@ -548,7 +551,7 @@ async function openSettingsModal() {
       const limit = Number(data.storage.limit_bytes || 500 * 1024 * 1024);
       const pct = Math.min(100, Math.max(used > 0 ? 1 : 0, (used / limit) * 100));
       $("storageText").textContent = `${formatBytes(used)} / 500 MB（共 ${data.storage.item_count} 条，含 ${data.storage.image_count} 张截图）`;
-      $("storageBar").style.width = `${pct.toFixed(1)}%`;
+      $("storageBar").setAttribute("width", `${pct.toFixed(1)}%`);
     }
     $("settingsDialog").showModal();
   } catch (err) {
@@ -580,6 +583,9 @@ async function init() {
   ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog"].forEach((id) =>
     setupDialogLightDismiss($(id))
   );
+  $("lightboxDialog")?.addEventListener("close", () => {
+    $("lightboxImg")?.removeAttribute("src");
+  });
 
   $("authForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -767,14 +773,19 @@ async function init() {
 
   $("passwordForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const currentPwd = $("settingsCurrentPassword").value.trim();
     const pwd = $("settingsNewPassword").value.trim();
     const confirmPwd = $("settingsConfirmPassword").value.trim();
+    if (!currentPwd) {
+      showToast("请输入当前登录密码");
+      return;
+    }
     if (pwd.length < 6) {
-      showToast("登录密码长度至少需要 6 位");
+      showToast("新登录密码长度至少需要 6 位");
       return;
     }
     if (pwd !== confirmPwd) {
-      showToast("两次输入的密码不一致");
+      showToast("两次输入的新密码不一致");
       return;
     }
     const btn = $("savePasswordBtn");
@@ -783,8 +794,9 @@ async function init() {
       await apiFetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ new_password: pwd }),
+        body: JSON.stringify({ current_password: currentPwd, new_password: pwd }),
       });
+      $("settingsCurrentPassword").value = "";
       $("settingsNewPassword").value = "";
       $("settingsConfirmPassword").value = "";
       showToast("登录密码已更新，其他设备会话已自动失效");
