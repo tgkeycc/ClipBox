@@ -1045,11 +1045,17 @@ async function handleListItems(url: URL, env: Env): Promise<Response> {
     `SELECT status, COUNT(*) AS count FROM items GROUP BY status`
   );
 
-  const platformCountsQuery = env.DB.prepare(
-    `SELECT platform, COUNT(*) AS count FROM items WHERE status = 'unread' GROUP BY platform`
-  );
+  const hasStatusFilter = status === "unread" || status === "archived";
 
-  const tagsQuery = env.DB.prepare(`SELECT tags FROM items WHERE tags != ''`);
+  const platformCountsQuery = hasStatusFilter
+    ? env.DB.prepare(
+        `SELECT platform, COUNT(*) AS count FROM items WHERE status = ? GROUP BY platform`
+      ).bind(status)
+    : env.DB.prepare(`SELECT platform, COUNT(*) AS count FROM items GROUP BY platform`);
+
+  const tagsQuery = hasStatusFilter
+    ? env.DB.prepare(`SELECT tags FROM items WHERE status = ? AND tags != ''`).bind(status)
+    : env.DB.prepare(`SELECT tags FROM items WHERE tags != ''`);
 
   const [listRes, totalRes, statusRes, platformRes, tagsRes] = await env.DB.batch([
     listQuery,
