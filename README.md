@@ -1,4 +1,12 @@
-# ClipBox
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./public/logos/squirrel-ink-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./public/logos/squirrel-ink-light.svg" />
+    <img src="./public/logos/squirrel-ink-light.svg" alt="ClipBox Logo" width="84" height="84" />
+  </picture>
+</p>
+
+<h1 align="center">ClipBox</h1>
 
 > 免费零成本的灵感收藏夹（Cloudflare Workers + D1 + Workers AI），支持 iOS 快捷指令一键存链接/截图、AI 自动摘要与 OCR 识字。
 
