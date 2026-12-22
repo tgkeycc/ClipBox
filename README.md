@@ -29,7 +29,9 @@
 
 ## 一键部署到 Cloudflare（推荐，零命令行）
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tgkeycc/ClipBox)
+<a href="https://deploy.workers.cloudflare.com/?url=https://github.com/tgkeycc/ClipBox" target="_blank" rel="noopener noreferrer">
+  <img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" />
+</a>
 
 点击按钮后，Cloudflare 会自动完成全部流程（无需本地安装 Node 或终端命令）：
 1. 自动将仓库克隆到你的 GitHub 账号
