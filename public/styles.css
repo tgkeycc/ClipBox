@@ -181,6 +181,19 @@ body {
   flex: none;
 }
 
+/* Light mode shows sun; dark mode shows moon (pure CSS avoids SVGElement.hidden bug) */
+#themeIconMoon {
+  display: none;
+}
+
+:root[data-theme="dark"] #themeIconSun {
+  display: none;
+}
+
+:root[data-theme="dark"] #themeIconMoon {
+  display: block;
+}
+
 :is(button, a, summary):focus-visible {
   outline: 2px solid var(--ui-focus-border);
   outline-offset: 2px;
