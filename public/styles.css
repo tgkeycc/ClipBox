@@ -1417,17 +1417,19 @@ dialog.confirm-modal {
 .inline-input-row {
   display: flex;
   gap: 6px;
-  align-items: center;
+  align-items: stretch;
 }
 
 .inline-input-row .ui-input {
   flex: 1;
   min-width: 0;
-  height: 36px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--ui-radius-sm);
 }
 
 .inline-input-row .small-btn {
-  height: 36px;
+  height: 38px;
 }
 
 /* Oatmeal Dashed Upload Dropzone */
@@ -1732,8 +1734,14 @@ dialog.confirm-modal {
   }
 
   .btn,
-  .icon-btn {
+  .icon-btn,
+  .inline-input-row .ui-input {
     min-height: 40px;
+  }
+
+  .inline-input-row .ui-input,
+  .inline-input-row .small-btn {
+    height: 40px;
   }
 
   .icon-btn {
