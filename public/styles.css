@@ -1414,6 +1414,19 @@ dialog.confirm-modal {
   gap: 10px;
 }
 
+.settings-modal .ui-input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--ui-radius-sm);
+}
+
+.settings-modal .settings-actions .btn {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  border-radius: var(--ui-radius-sm);
+}
+
 .inline-input-row {
   display: flex;
   gap: 6px;
@@ -1430,6 +1443,7 @@ dialog.confirm-modal {
 
 .inline-input-row .small-btn {
   height: 38px;
+  border-radius: var(--ui-radius-sm);
 }
 
 /* Oatmeal Dashed Upload Dropzone */
@@ -1740,7 +1754,9 @@ dialog.confirm-modal {
   }
 
   .inline-input-row .ui-input,
-  .inline-input-row .small-btn {
+  .inline-input-row .small-btn,
+  .settings-modal .ui-input,
+  .settings-modal .settings-actions .btn {
     height: 40px;
   }
 
