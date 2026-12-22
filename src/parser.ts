@@ -682,10 +682,79 @@ function isBlockedPageText(text: string): boolean {
   );
 }
 
+async function fetchBilibiliMetadata(url: string): Promise<PageMetadata | null> {
+  const bvMatch = url.match(
+    /^https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/(BV[0-9A-Za-z]{8,16})/i
+  );
+  const avMatch = !bvMatch
+    ? url.match(/^https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/av(\d{1,16})/i)
+    : null;
+  if (!bvMatch && !avMatch) return null;
+
+  const query = bvMatch
+    ? `bvid=${encodeURIComponent(bvMatch[1])}`
+    : `aid=${encodeURIComponent(avMatch![1])}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+
+  try {
+    const res = await fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return null;
+
+    const payload = (await res.json()) as {
+      code?: number;
+      data?: {
+        title?: string;
+        desc?: string;
+        pic?: string;
+        tname?: string;
+        owner?: { name?: string };
+      };
+    };
+    if (payload.code !== 0 || !payload.data?.title) return null;
+
+    const title = decodeHtmlEntities(payload.data.title).slice(0, 160);
+    const author = payload.data.owner?.name?.trim() || "";
+    const tname = payload.data.tname?.trim() || "";
+    const desc = (payload.data.desc || "").trim();
+    const rawPic = (payload.data.pic || "").trim().replace(/^http:\/\//i, "https://");
+    const coverUrl = resolveCoverUrl(rawPic, url);
+
+    const excerptParts = [
+      author ? `UP主：${author}` : "",
+      tname ? `分区：${tname}` : "",
+      desc ? `简介：${desc}` : "",
+    ].filter(Boolean);
+
+    return {
+      title,
+      excerpt: excerptParts.join("\n").slice(0, 2400),
+      coverUrl,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function fetchPageMetadata(url: string): Promise<PageMetadata> {
   const tweetMeta = await fetchTweetMetadata(url);
   if (tweetMeta) {
     return tweetMeta;
+  }
+
+  const biliMeta = await fetchBilibiliMetadata(url);
+  if (biliMeta) {
+    return biliMeta;
   }
 
   const controller = new AbortController();
