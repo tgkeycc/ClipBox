@@ -404,6 +404,29 @@ function isFreshPendingAi(item) {
   );
 }
 
+function createSvgIcon(paths) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.6");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+  }
+  return svg;
+}
+
+const ICON_EDIT = ["M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z"];
+const ICON_SPARKLE = ["M10 2.5l1.6 4.4L16 8.5l-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6L10 2.5z", "M15.5 13.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"];
+const ICON_TRASH = ["M3.5 5.5h13M8 3.5h4M6 5.5l.7 10.5a1.5 1.5 0 0 0 1.5 1.4h3.6a1.5 1.5 0 0 0 1.5-1.4L14 5.5M8.5 9v5M11.5 9v5"];
+
 function createCardElement(item) {
   const card = document.createElement("article");
   card.className = "card";
@@ -449,7 +472,7 @@ function createCardElement(item) {
       ? `/api/items/${encodeURIComponent(item.id)}/image`
       : `/api/items/${encodeURIComponent(item.id)}/cover`;
     const thumbWrap = document.createElement("div");
-    thumbWrap.className = "card-thumb-wrap";
+    thumbWrap.className = `card-thumb-wrap ${item.has_image ? "is-screenshot" : "is-cover"}`;
     const img = document.createElement("img");
     img.className = "card-thumb";
     img.src = imgUrl;
@@ -578,24 +601,25 @@ function createCardElement(item) {
   editItem.type = "button";
   editItem.className = "menu-item";
   editItem.setAttribute("role", "menuitem");
-  editItem.textContent = "✏️ 编辑信息";
+  editItem.append(createSvgIcon(ICON_EDIT), document.createTextNode("编辑信息"));
   editItem.addEventListener("click", () => {
     closeOpenCardMenu(false);
     openEditModal(item);
   });
 
   const getAiBtnLabel = () => {
-    if (item.ai_summary || item.ai_ocr) return "✨ AI 重新分析";
-    if (item.ai_status === "failed") return "⚠️ AI 重试";
-    if (item.ai_status === "pending" && Number(item.ai_attempts || 0) > 0) return "↻ AI 待重试";
-    return "✨ AI 分析";
+    if (item.ai_summary || item.ai_ocr) return "AI 重新分析";
+    if (item.ai_status === "failed") return "AI 重试";
+    if (item.ai_status === "pending" && Number(item.ai_attempts || 0) > 0) return "AI 待重试";
+    return "AI 分析";
   };
 
   const aiItem = document.createElement("button");
   aiItem.type = "button";
   aiItem.className = "menu-item";
   aiItem.setAttribute("role", "menuitem");
-  aiItem.textContent = getAiBtnLabel();
+  const aiLabelNode = document.createTextNode(getAiBtnLabel());
+  aiItem.append(createSvgIcon(ICON_SPARKLE), aiLabelNode);
   aiItem.addEventListener("click", async () => {
     closeOpenCardMenu(false);
     moreBtn.disabled = true;
@@ -611,7 +635,7 @@ function createCardElement(item) {
       showToast(err.message);
       moreBtn.disabled = false;
       moreBtn.textContent = "⋯";
-      aiItem.textContent = getAiBtnLabel();
+      aiLabelNode.textContent = getAiBtnLabel();
     }
   });
 
@@ -623,7 +647,7 @@ function createCardElement(item) {
   delItem.type = "button";
   delItem.className = "menu-item menu-danger";
   delItem.setAttribute("role", "menuitem");
-  delItem.textContent = "🗑 删除";
+  delItem.append(createSvgIcon(ICON_TRASH), document.createTextNode("删除"));
   delItem.addEventListener("click", async () => {
     closeOpenCardMenu(false);
     const ok = await askConfirm({
@@ -917,11 +941,23 @@ function applyLayoutMode(mode) {
   });
 }
 
+function syncSearchPlaceholder() {
+  const input = $("searchInput");
+  if (!input) return;
+  input.placeholder = window.matchMedia("(max-width: 768px)").matches
+    ? "搜索收藏…"
+    : "搜索标题、链接、备注、标签或截图文字…";
+}
+
 function showApp() {
   state.authenticated = true;
   $("authView").hidden = true;
   $("appView").hidden = false;
   $("apiEndpointCode").textContent = `${location.origin}/api/collect`;
+  const isLocal = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  const warnEl = $("localhostWarning");
+  if (warnEl) warnEl.hidden = !isLocal;
+  syncSearchPlaceholder();
   applyLayoutMode(state.layout);
   loadItems();
 }
@@ -945,7 +981,11 @@ function formatBytes(bytes) {
 async function openSettingsModal() {
   try {
     const data = await apiFetch("/api/settings");
-    $("settingsApiToken").value = data.api_token || "";
+    const tokenInput = $("settingsApiToken");
+    tokenInput.type = "password";
+    tokenInput.value = data.api_token || "";
+    const toggleBtn = $("toggleApiTokenBtn");
+    if (toggleBtn) toggleBtn.textContent = "显示";
     $("settingsCurrentPassword").value = "";
     $("settingsNewPassword").value = "";
     $("settingsConfirmPassword").value = "";
@@ -1180,6 +1220,11 @@ async function init() {
   });
 
   $("refreshBtn").addEventListener("click", () => loadItems(false));
+  $("mobileRefreshBtn")?.addEventListener("click", () => {
+    loadItems(false);
+    showToast("已刷新");
+  });
+  window.matchMedia("(max-width: 768px)").addEventListener("change", syncSearchPlaceholder);
   $("openAddBtn").addEventListener("click", () => $("addDialog").showModal());
   $("openSettingsBtn").addEventListener("click", () => {
     closeDrawer();
@@ -1193,17 +1238,38 @@ async function init() {
     copyText(`${location.origin}/api/collect`, "接口地址已复制")
   );
 
+  $("toggleApiTokenBtn")?.addEventListener("click", () => {
+    const input = $("settingsApiToken");
+    const isHidden = input.type === "password";
+    input.type = isHidden ? "text" : "password";
+    $("toggleApiTokenBtn").textContent = isHidden ? "隐藏" : "显示";
+  });
+
   $("copyApiTokenBtn").addEventListener("click", () => {
     const val = $("settingsApiToken").value.trim();
     if (!val) return;
     copyText(val, "API_TOKEN 已复制");
   });
 
-  $("genApiTokenBtn").addEventListener("click", () => {
+  $("genApiTokenBtn").addEventListener("click", async () => {
+    const current = $("settingsApiToken").value.trim();
+    if (current) {
+      const ok = await askConfirm({
+        title: "生成新的随机 API_TOKEN？",
+        description: "点击保存后，旧 Token 会失效，手机 iOS 快捷指令中的 Authorization 头部需同步更新。",
+        confirmText: "生成新 Token",
+        danger: false,
+      });
+      if (!ok) return;
+    }
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
     const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    $("settingsApiToken").value = token;
+    const input = $("settingsApiToken");
+    input.value = token;
+    input.type = "text";
+    if ($("toggleApiTokenBtn")) $("toggleApiTokenBtn").textContent = "隐藏";
+    showToast("已生成新 Token，记得点击「保存 API_TOKEN」生效");
   });
 
   $("apiTokenForm").addEventListener("submit", async (e) => {
@@ -1309,6 +1375,48 @@ async function init() {
     }
   });
 
+  const updateDropzoneLabel = () => {
+    const file = $("addImage")?.files?.[0];
+    const dz = $("addImageDropzone");
+    const nameEl = $("addImageName");
+    if (!dz || !nameEl) return;
+    if (file) {
+      dz.classList.add("has-file");
+      nameEl.textContent = `已选择：${file.name} (${formatBytes(file.size)})`;
+    } else {
+      dz.classList.remove("has-file");
+      nameEl.textContent = "点击选择图片、拖拽到此处，或直接粘贴";
+    }
+  };
+
+  $("addImage")?.addEventListener("change", updateDropzoneLabel);
+  const dropzone = $("addImageDropzone");
+  if (dropzone) {
+    ["dragenter", "dragover"].forEach((evt) =>
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add("is-dragover");
+      })
+    );
+    ["dragleave", "drop"].forEach((evt) =>
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("is-dragover");
+      })
+    );
+    dropzone.addEventListener("drop", (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (!file || !file.type.startsWith("image/")) {
+        showToast("请拖入图片文件");
+        return;
+      }
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      $("addImage").files = dt.files;
+      updateDropzoneLabel();
+    });
+  }
+
   $("addForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const submitBtn = $("addSubmitBtn");
@@ -1326,6 +1434,7 @@ async function init() {
       }
       const res = await apiFetch("/api/collect", { method: "POST", body: form });
       $("addForm").reset();
+      updateDropzoneLabel();
       $("addDialog").close();
       showToast(
         res.duplicate
