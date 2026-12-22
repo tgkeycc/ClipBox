@@ -10,6 +10,10 @@
 
 > 免费零成本的灵感收藏夹（Cloudflare Workers + D1 + Workers AI），支持 iOS 快捷指令一键存链接/截图、AI 自动摘要与 OCR 识字。
 
+<p align="center">
+  <img src="./docs/preview.jpg" alt="ClipBox 界面预览" width="100%" />
+</p>
+
 ## 项目简介
 
 平时在手机上刷 **公众号、小红书、抖音、知乎、X、B站或普通网页** 时，经常遇到想保留下来、回到电脑上再细看或整理的内容。市面上现成工具大多需要订阅付费，自托管又往往需要买服务器或绑卡开通对象存储。
