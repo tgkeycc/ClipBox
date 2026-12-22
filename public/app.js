@@ -247,9 +247,9 @@ function getEffectiveScheme() {
 function syncThemeUI() {
   const dark = getEffectiveScheme() === "dark";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
-  $("themeIconSun").hidden = !dark;
-  $("themeIconMoon").hidden = dark;
-  $("themeToggleBtn").title = dark ? "切换到浅色模式" : "切换到深色模式";
+  $("themeIconSun").hidden = dark;
+  $("themeIconMoon").hidden = !dark;
+  $("themeToggleBtn").title = dark ? "深色模式（点击切换浅色）" : "浅色模式（点击切换深色）";
 }
 
 function toggleColorScheme() {
