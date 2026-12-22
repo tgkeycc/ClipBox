@@ -1365,14 +1365,14 @@ async function init() {
       }
     }
     const text = e.clipboardData?.getData("text")?.trim();
-    if (text && /^https?:\/\//i.test(text)) {
+    if (text && /https?:\/\/[^\s<>"{}|\\^`[\]]+/i.test(text)) {
       try {
         const res = await apiFetch("/api/collect", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text }),
         });
-        showToast(res.duplicate ? "该链接已收藏过，未重复保存" : "粘贴的链接已保存，AI 正在后台提取摘要…");
+        showToast(res.duplicate ? "该链接已收藏过，未重复保存" : "粘贴的内容已保存，AI 正在后台提取摘要…");
         state.pollRemaining = 3;
         loadItems();
       } catch (err) {

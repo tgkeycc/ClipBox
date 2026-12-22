@@ -142,6 +142,19 @@ describe("parseShareInput", () => {
     assert.equal(res.title, "好用的开源工具");
   });
 
+  it("extracts URL and cleans Xiaohongshu PC web share copy with emoji token", () => {
+    const res = parseShareInput({
+      text: "34 【裁雪辟夜，澄晓终明  - 原神 | 小红书 - 你的生活兴趣社区】 😆 fPo1m0TM9oJxaOe 😆 https://www.xiaohongshu.com/discovery/item/6aed52b8000000002b02968a?source=webshare&xhsshare=pc_web&xsec_token=AB8cM0Vz-X9_008ilvlpNPK1_PUoKtp4-kTVcWu0Jbjas=&xsec_source=pc_share",
+      hasImage: false,
+    });
+    assert.equal(res.platform, "xhs");
+    assert.equal(
+      res.url,
+      "https://www.xiaohongshu.com/discovery/item/6aed52b8000000002b02968a?source=webshare&xhsshare=pc_web&xsec_token=AB8cM0Vz-X9_008ilvlpNPK1_PUoKtp4-kTVcWu0Jbjas=&xsec_source=pc_share"
+    );
+    assert.equal(res.title, "裁雪辟夜，澄晓终明 - 原神");
+  });
+
   it("drops dangerous explicit javascript: URLs", () => {
     const res = parseShareInput({
       url: "javascript:alert(1)",

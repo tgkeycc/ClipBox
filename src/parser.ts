@@ -458,13 +458,21 @@ export function detectPlatform(url: string | null, hasImage: boolean): Platform 
 }
 
 function cleanShareNoise(text: string): string {
-  return text
+  let cleaned = text
     .replace(/复制本条信息.*?打开小红书.*?$/gim, "")
     .replace(/复制此链接，打开抖音搜索.*?$/gim, "")
     .replace(/长按复制此条消息.*?$/gim, "")
     .replace(/【小红书】/g, "")
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*[A-Za-z0-9_-]{6,32}\s*[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    .replace(/^\d{1,3}\s+(?=【)/, "")
+    .replace(/\s*\|\s*小红书\s*-\s*你的生活兴趣社区/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (cleaned.startsWith("【") && cleaned.endsWith("】") && cleaned.length > 2) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
 }
 
 export function parseShareInput(input: {
