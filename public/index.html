@@ -654,32 +654,23 @@
               <span class="muted small-text">可选</span>
             </div>
             <p class="muted small-text shortcut-hint">
-              先在左下角「系统设置」复制你的 <code>API_URL</code>（<code>https://你的域名/api/collect</code>）和 <code>API_TOKEN</code>，再打开 iPhone / Mac「快捷指令」App 新建以下两条指令：
+              先在「系统设置」复制 <code>API_URL</code> 与 <code>API_TOKEN</code>，再新建以下两条指令：
             </p>
 
-            <h4>1. 保存到 ClipBox（分享链接 / 分享口令）</h4>
+            <h4>1. 保存到 ClipBox（链接 / 口令）</h4>
             <ol>
-              <li>新建快捷指令，点右上角 <code>ⓘ</code>（详细信息）开启 <strong>「在共享表单中显示」</strong></li>
-              <li>回到编辑页，点击顶部 <code>从共享表单接收</code>，类型选 <strong>「URL 和文本」</strong>，无输入时选 <strong>「获取剪贴板」</strong></li>
-              <li>添加操作 <strong>「获取 URL 内容」</strong>，展开更多选项：
-                <ul>
-                  <li><strong>URL</strong>：粘贴「系统设置」中的 <code>API_URL</code></li>
-                  <li><strong>方法</strong>：选择 <code>POST</code></li>
-                  <li><strong>头部</strong>：新增一项，键填 <code>Authorization</code>，值填 <code>Bearer 你的API_TOKEN</code>（仅填令牌亦可）</li>
-                  <li><strong>请求体</strong>：选 <code>JSON</code>，添加文本字段，键填 <code>text</code>，值选择魔法变量 <strong>「快捷指令输入」</strong></li>
-                </ul>
-              </li>
-              <li><em>（可选）</em>添加操作 <strong>「显示通知」</strong>，内容填 <code>已保存到 ClipBox</code></li>
+              <li>在 <code>ⓘ</code> 中开启<strong>「在共享表单中显示」</strong>；顶部接收选「URL 和文本」，无输入时选「获取剪贴板」</li>
+              <li>添加<strong>「获取 URL 内容」</strong>：URL 填 <code>API_URL</code>，方法选 <code>POST</code></li>
+              <li>头部新增 <code>Authorization</code> = <code>API_TOKEN</code>；请求体选 <code>JSON</code>，字段 <code>text</code> = <strong>快捷指令输入</strong></li>
+              <li><em>（可选）</em>加一步<strong>「显示通知」</strong>：<code>已保存到 ClipBox</code></li>
             </ol>
 
-            <h4>2. 截屏到 ClipBox（一键截屏上传）</h4>
+            <h4>2. 截屏到 ClipBox（一键截屏）</h4>
             <ol>
-              <li><em>（推荐）</em>若打算放在辅助触控悬浮球菜单里，开头先加 <strong>「等待 1 秒」</strong>，让菜单收起后再截屏避免遮挡</li>
-              <li>添加操作 <strong>「截屏」</strong>（保持全屏幕）</li>
-              <li>添加操作 <strong>「调整图像大小」</strong>：将 <code>截屏</code> 设为宽度 <code>1080</code> × <code>自动调整高度</code></li>
-              <li>添加操作 <strong>「转换图像」</strong>：格式选 <code>JPEG</code>，点开 <code>&gt;</code> 将质量调至约 <code>60%</code>（单张约 150~250 KB，上限 500 KB，避免上传 HEIC 原图）</li>
-              <li>添加操作 <strong>「获取 URL 内容」</strong>：URL、方法 <code>POST</code> 与请求头 <code>Authorization</code> 同上，请求体选 <code>文件</code>，文件选择 <strong>「转换后的图像」</strong></li>
-              <li><em>（可选）</em>添加操作 <strong>「显示通知」</strong>，内容填 <code>截图已保存到 ClipBox</code>；最后可在 iPhone <strong>设置 → 辅助功能 → 触控</strong> 中绑定「轻点背面两下」或悬浮球「轻点两下/长按」</li>
+              <li><em>（悬浮球菜单用）</em>开头加<strong>「等待 1 秒」</strong>，避开菜单遮挡</li>
+              <li>依次添加：<strong>「截屏」</strong> → <strong>「调整图像大小」</strong>（宽 <code>1080</code>，高自动） → <strong>「转换图像」</strong>（<code>JPEG</code>，质量 <code>60%</code>，避免 HEIC）</li>
+              <li>添加<strong>「获取 URL 内容」</strong>：URL、<code>POST</code> 与 <code>Authorization</code> 同上，请求体选 <code>文件</code> → <strong>转换后的图像</strong></li>
+              <li><em>（可选）</em>加一步<strong>「显示通知」</strong>：<code>截图已保存到 ClipBox</code></li>
             </ol>
           </section>
         </div>
