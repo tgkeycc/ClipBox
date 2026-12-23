@@ -105,7 +105,7 @@
 
 ---
 
-## 浏览器插件（Chrome / Edge / Firefox）
+## 浏览器插件（Chrome / Edge）
 
 电脑端推荐使用官方配套浏览器扩展 **[ClipBox-Extension](https://github.com/tgkeycc/ClipBox-Extension)**：
 - 直接从当前已打开的标签页提取标题、高清封面与正文摘录，轻松绕过 B 站、小红书、Linux.do、微信公众号、知乎、X 等平台的云端抓取限制；
