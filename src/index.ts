@@ -10,6 +10,7 @@ import {
   normalizeUrlForDedup,
   parseShareInput,
   safeFetch,
+  sanitizeHttpUrl,
   type Platform,
 } from "./parser";
 
@@ -35,6 +36,9 @@ const MAX_JSON_CONTROL_BYTES = 64 * 1024; // 64 KB cap on JSON control endpoints
 const MAX_COVER_BYTES = 10 * 1024 * 1024; // 10 MB cap for proxied cover thumbnails
 const MAX_AI_ATTEMPTS = 3;
 const CRON_AI_BATCH_LIMIT = 8;
+const APP_VERSION = "1.0.0";
+const UPSTREAM_REPO = "tgkeycc/ClipBox";
+const RELEASES_URL = `https://github.com/${UPSTREAM_REPO}/releases`;
 
 let hashMigratedInIsolate = false;
 
@@ -1128,6 +1132,113 @@ async function handleGetImage(id: string, env: Env): Promise<Response> {
   });
 }
 
+function parseSemver(ver: string): [number, number, number] {
+  const cleaned = ver.trim().replace(/^v/i, "").split("-")[0] ?? "";
+  const parts = cleaned.split(".").map((n) => Number.parseInt(n, 10));
+  return [
+    Number.isFinite(parts[0]) ? parts[0] : 0,
+    Number.isFinite(parts[1]) ? parts[1] : 0,
+    Number.isFinite(parts[2]) ? parts[2] : 0,
+  ];
+}
+
+function isNewerVersion(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+async function handleCheckVersion(url: URL, ctx: ExecutionContext): Promise<Response> {
+  const force = url.searchParams.get("force") === "1";
+  const cache = caches.default;
+  const cacheKey = new Request(`https://clipbox-version.cache/${UPSTREAM_REPO}/latest`, {
+    method: "GET",
+  });
+
+  if (!force) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest`, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": `ClipBox/${APP_VERSION}`,
+        Accept: "application/vnd.github+json",
+      },
+    });
+
+    if (res.status === 404) {
+      const resp = jsonResponse({
+        current_version: APP_VERSION,
+        latest_version: APP_VERSION,
+        has_update: false,
+        release_url: RELEASES_URL,
+        status: "no_release",
+      });
+      return resp;
+    }
+
+    if (!res.ok) {
+      return jsonResponse({
+        current_version: APP_VERSION,
+        latest_version: null,
+        has_update: false,
+        release_url: RELEASES_URL,
+        status: "error",
+      });
+    }
+
+    const data = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      published_at?: string;
+    };
+    const latestTag = (data.tag_name ?? "").trim();
+    const latestVersion = latestTag.replace(/^v/i, "") || APP_VERSION;
+    const hasUpdate = Boolean(latestTag) && isNewerVersion(latestVersion, APP_VERSION);
+    const releaseUrl = sanitizeHttpUrl(data.html_url ?? "") ?? RELEASES_URL;
+
+    const payload = {
+      current_version: APP_VERSION,
+      latest_version: latestVersion,
+      has_update: hasUpdate,
+      release_url: releaseUrl,
+      published_at: data.published_at ?? null,
+      status: "ok",
+    };
+
+    const resp = new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "public, max-age=21600",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+    ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+    return jsonResponse(payload);
+  } catch {
+    return jsonResponse({
+      current_version: APP_VERSION,
+      latest_version: null,
+      has_update: false,
+      release_url: RELEASES_URL,
+      status: "error",
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function handleGetCover(id: string, env: Env, ctx: ExecutionContext): Promise<Response> {
   const row = await env.DB.prepare("SELECT cover_url FROM items WHERE id = ?")
     .bind(id)
@@ -1562,6 +1673,10 @@ export default {
         return jsonResponse({ ok: true });
       }
 
+      if (url.pathname === "/api/version" && request.method === "GET") {
+        return await handleCheckVersion(url, ctx);
+      }
+
       if (url.pathname === "/api/settings" && request.method === "GET") {
         const [apiToken, itemCountRow, imgStatsRow] = await Promise.all([
           getOrCreateApiToken(env),
@@ -1573,6 +1688,7 @@ export default {
           ).first<{ image_count: number; image_bytes: number }>(),
         ]);
         return jsonResponse({
+          app_version: APP_VERSION,
           api_token: apiToken,
           storage: {
             item_count: Number(itemCountRow?.item_count ?? 0),

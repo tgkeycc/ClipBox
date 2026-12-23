@@ -235,6 +235,7 @@
               <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8" />
             </svg>
             <span class="nav-text sidebar-label">系统设置</span>
+            <span id="updateDot" class="update-dot sidebar-label" hidden aria-label="有新版本可用"></span>
           </button>
         </div>
 
@@ -567,6 +568,26 @@
               </svg>
             </div>
             <p class="muted small-text">免费单库上限 500 MB；看完的截图可先标为已读，再切到左侧「已读归档」点击「清空已读」释放空间。</p>
+          </div>
+
+          <div class="ledger-block">
+            <div class="version-row">
+              <div class="version-meta">
+                <span class="field-label">版本与更新</span>
+                <span id="versionText" class="muted small-text ui-tabular">当前版本 v1.0.0</span>
+              </div>
+              <div class="version-actions">
+                <a
+                  id="releaseLink"
+                  class="btn btn-primary small-btn"
+                  href="https://github.com/tgkeycc/ClipBox/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  hidden
+                >查看更新</a>
+                <button type="button" class="btn btn-outline small-btn" id="checkUpdateBtn">检查更新</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

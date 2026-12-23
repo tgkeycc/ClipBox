@@ -1562,6 +1562,47 @@ dialog.confirm-modal {
   fill: var(--ui-accent);
 }
 
+.update-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  flex: none;
+}
+
+.version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.version-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.version-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.version-actions .btn {
+  text-decoration: none;
+  height: 36px;
+}
+
+@media (pointer: coarse) {
+  .version-actions .btn {
+    height: 40px;
+  }
+}
+
 /* Guide Oatmeal Code & POST Pill */
 .code-row {
   display: flex;

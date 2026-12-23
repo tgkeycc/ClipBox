@@ -885,6 +885,7 @@ function showApp() {
   syncSearchPlaceholder();
   applyLayoutMode(state.layout);
   loadItems();
+  maybeCheckUpdatesSilently("1.0.0");
 }
 
 function showAuthMode(isSetup) {
@@ -910,9 +911,85 @@ async function logout() {
   showAuthMode(false);
 }
 
+function renderVersionInfo(info, currentVersion) {
+  const ver = info?.current_version || currentVersion || "1.0.0";
+  const textEl = $("versionText");
+  const linkEl = $("releaseLink");
+  const dotEl = $("updateDot");
+  if (info?.has_update && info?.latest_version) {
+    textEl.textContent = `当前 v${ver} · 发现新版本 v${info.latest_version}`;
+    linkEl.href = info.release_url || "https://github.com/tgkeycc/ClipBox/releases";
+    linkEl.hidden = false;
+    dotEl.hidden = false;
+  } else if (info?.status === "error") {
+    textEl.textContent = `当前 v${ver} · 检查更新失败，请稍后重试`;
+    linkEl.hidden = true;
+    dotEl.hidden = true;
+  } else if (info?.status === "ok" || info?.status === "no_release") {
+    textEl.textContent = `当前 v${ver} · 已是最新版本`;
+    linkEl.hidden = true;
+    dotEl.hidden = true;
+  } else {
+    textEl.textContent = `当前 v${ver}`;
+    linkEl.hidden = true;
+    dotEl.hidden = true;
+  }
+}
+
+async function checkForUpdates(force = false, currentVersion = "1.0.0") {
+  const btn = $("checkUpdateBtn");
+  if (force) {
+    btn.disabled = true;
+    btn.textContent = "检查中…";
+  }
+  try {
+    const data = await apiFetch(force ? "/api/version?force=1" : "/api/version");
+    try {
+      localStorage.setItem(
+        "clipbox_version_check",
+        JSON.stringify({ ts: Date.now(), data })
+      );
+    } catch {}
+    renderVersionInfo(data, currentVersion);
+    if (force) {
+      if (data.has_update && data.latest_version) {
+        showToast(`发现新版本 v${data.latest_version}`);
+      } else if (data.status === "error") {
+        showToast("暂无法连接 GitHub 检查更新");
+      } else {
+        showToast("当前已是最新版本");
+      }
+    }
+  } catch {
+    renderVersionInfo({ status: "error", current_version: currentVersion }, currentVersion);
+  } finally {
+    if (force) {
+      btn.disabled = false;
+      btn.textContent = "检查更新";
+    }
+  }
+}
+
+function maybeCheckUpdatesSilently(currentVersion) {
+  try {
+    const raw = localStorage.getItem("clipbox_version_check");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.data) {
+        renderVersionInfo(parsed.data, currentVersion);
+      }
+      if (parsed?.ts && Date.now() - Number(parsed.ts) < 24 * 60 * 60 * 1000) {
+        return;
+      }
+    }
+  } catch {}
+  checkForUpdates(false, currentVersion);
+}
+
 async function openSettingsModal() {
   try {
     const data = await apiFetch("/api/settings");
+    const appVersion = data.app_version || "1.0.0";
     $("settingsApiUrl").value = `${window.location.origin}/api/collect`;
     const tokenInput = $("settingsApiToken");
     tokenInput.type = "password";
@@ -933,6 +1010,7 @@ async function openSettingsModal() {
       $("storageBar").setAttribute("width", `${pct.toFixed(1)}%`);
     }
     $("settingsDialog").showModal();
+    maybeCheckUpdatesSilently(appVersion);
   } catch (err) {
     showToast(err.message);
   }
@@ -1123,6 +1201,9 @@ async function init() {
   });
 
   // Settings controls
+  $("checkUpdateBtn").addEventListener("click", () => {
+    checkForUpdates(true);
+  });
   $("copyApiUrlBtn").addEventListener("click", () => {
     const val = $("settingsApiUrl").value.trim();
     if (val) copyText(val, "API_URL 已复制");

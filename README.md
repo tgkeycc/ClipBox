@@ -105,6 +105,16 @@ npm run deploy
 
 ---
 
+## 版本更新与升级
+
+- **接收更新通知**：点击本仓库右上角 **Watch → Custom → Releases** 即可订阅发版通知；此外，ClipBox 后台 **「系统设置 → 版本与更新」** 会每天自动检查一次最新版本（也可手动点「检查更新」）。
+- **一键同步升级（推荐）**：
+  1. 在你自己克隆的 GitHub 仓库里点击 **Actions → Sync from Upstream → Run workflow**；
+  2. 同步完成后，Cloudflare Workers Builds 会自动重新构建、执行增量 D1 迁移并上线，**已有收藏数据不会丢失**。
+  *(若仓库是直接 Fork 的，也可以直接点 GitHub 页面上的 **Sync fork → Update branch**。)*
+
+---
+
 ## Cloudflare Workers Free 免费额度参考
 
 只要账号保持在默认的 **Workers Free** 套餐，所有服务均采用硬上限熔断机制，超额只会暂停至次日 UTC 00:00 重置，**不会产生任何费用**：
