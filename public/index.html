@@ -602,7 +602,7 @@
         <div class="modal-header">
           <div>
             <h2 id="guideTitle" class="ui-serif modal-title">iOS 快捷指令配置</h2>
-            <p class="modal-sub muted">配合系统分享菜单或「轻点背面两下」，在任意 App 一键静默收藏。</p>
+            <p class="modal-sub muted">配合「轻点背面」、悬浮球或系统分享菜单，在任意 App 一键静默收藏。</p>
           </div>
           <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">
             <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -641,6 +641,11 @@
             <p class="muted small-text shortcut-hint">
               导入时会弹窗提示填写 <code>API_URL</code> 与 <code>API_TOKEN</code>（均可直接在「系统设置」中一键复制），也可先跳过设置、添加后再到快捷指令编辑页填写。
             </p>
+            <h4>推荐触发方式（任选其一，比回桌面点快 10 倍）</h4>
+            <ul>
+              <li><strong>轻点背面</strong>：iPhone <strong>设置 → 辅助功能 → 触控 → 轻点背面</strong>，将「轻点两下」设为 <code>截屏到 ClipBox</code>、「轻点三下」设为 <code>保存到 ClipBox</code></li>
+              <li><strong>悬浮球（辅助触控）</strong>：<strong>设置 → 辅助功能 → 触控 → 辅助触控 → 自定操作</strong>，将「轻点两下 / 长按」直接绑给快捷指令（不弹菜单、不遮挡截图）；若放在「自定顶层菜单」中，可在指令开头加 <code>等待 1 秒</code> 避开菜单截图</li>
+            </ul>
           </section>
 
           <section class="guide-section">
