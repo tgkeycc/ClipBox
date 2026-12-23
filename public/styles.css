@@ -1597,6 +1597,30 @@ dialog.confirm-modal {
   font-weight: 600;
 }
 
+.shortcut-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.shortcut-link-btn {
+  text-decoration: none;
+  height: 40px;
+  font-size: 13px;
+}
+
+.shortcut-hint {
+  margin: -2px 0 2px;
+  line-height: 1.6;
+}
+
+@media (max-width: 600px) {
+  .shortcut-links {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .guide-content ol,
 .guide-content ul {
   margin: 0;
