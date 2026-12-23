@@ -8,7 +8,16 @@
 
 <h1 align="center">ClipBox</h1>
 
-> 免费零成本的灵感收藏夹（Cloudflare Workers + D1 + Workers AI），支持 iOS 快捷指令一键存链接/截图、AI 自动摘要与 OCR 识字。
+<p align="center">
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" />
+  </a>
+  <a href="https://github.com/tgkeycc/ClipBox-Extension">
+    <img src="https://img.shields.io/badge/Browser_Extension-ClipBox--Extension-141413.svg" alt="ClipBox Browser Extension" />
+  </a>
+</p>
+
+> 免费零成本的灵感收藏夹（Cloudflare Workers + D1 + Workers AI），支持 iOS 快捷指令与 [官方浏览器插件](https://github.com/tgkeycc/ClipBox-Extension) 一键存链接/截图、AI 自动摘要与 OCR 识字。
 
 <p align="center">
   <img src="./docs/preview.jpg" alt="ClipBox 界面预览" width="100%" />
@@ -92,7 +101,16 @@
 1. **存链接 / 分享口令**（在快捷指令信息中开启「在共享表单中显示」，无输入时选「获取剪贴板」）：
    - `获取 URL 内容` → 方法 `POST` → 头部 `Authorization: Bearer 你的API_TOKEN` → 请求体 `JSON` → 添加文本字段 `text = 输入快捷指令的信息`。
 2. **一键截屏上传**（推荐在 iPhone **设置 → 辅助功能 → 触控 → 轻点背面** 中绑定）：
-   - `截屏` → `调整图像大小`（宽度 `1080`，高度自动）→ `转换图像`（格式 `JPEG`，质量约 `60%`，单张约 150~250 KB，上限 500 KB）→ `获取 URL 内容`（方法 `POST`，头部 `Authorization: Bearer 你的API_TOKEN`，请求体选 `文件` 并选择 `转换后的图像`）。
+   - `截屏` → `调整图像大小`（宽度 `1080`，高度自动）→ `转换图像`（格式 `JPEG`，质量约 `60%`，单张约 150~250 KB，上限 900 KB）→ `获取 URL 内容`（方法 `POST`，头部 `Authorization: Bearer 你的API_TOKEN`，请求体选 `文件` 并选择 `转换后的图像`）。
+
+---
+
+## 浏览器插件（Chrome / Edge / Arc）
+
+电脑端推荐使用官方配套浏览器扩展 **[ClipBox-Extension](https://github.com/tgkeycc/ClipBox-Extension)**：
+- 直接从当前已打开的标签页提取标题、高清封面与正文摘录，轻松绕过 B 站、小红书、Linux.do、微信公众号、知乎、X 等平台的云端抓取限制；
+- 支持一键 **Retina 高清截屏归档（AI 识图）**、**网页右键速存**（网页 / 选中文字 / 链接 / 图片）与 **快捷键静默秒存**；
+- 详见插件仓库：[github.com/tgkeycc/ClipBox-Extension](https://github.com/tgkeycc/ClipBox-Extension)。
 
 ---
 
