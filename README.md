@@ -77,8 +77,8 @@
 
 | 快捷指令 | 用途 | 导入链接 |
 | :--- | :--- | :--- |
-| **保存到 ClipBox** | 存链接 / 分享口令（开启「在共享表单中显示」，无输入时自动读取剪贴板） | [一键添加到快捷指令](https://www.icloud.com/shortcuts/7936ad1e7b5f47f8bf014325353b3d18) |
-| **截屏到 ClipBox** | 一键截屏上传（推荐绑定「轻点背面两下」或悬浮球「轻点两下/长按」） | [一键添加到快捷指令](https://www.icloud.com/shortcuts/a2f7341fadf541d1add633190bacc8f9) |
+| **保存到 ClipBox** | 存链接 / 分享口令（开启「在共享表单中显示」，无输入时自动读取剪贴板） | [一键添加到快捷指令](https://www.icloud.com/shortcuts/690136405a524a26be0c9d4cfb30f02c) |
+| **截屏到 ClipBox** | 一键截屏上传（推荐绑定「轻点背面两下」或悬浮球「轻点两下/长按」） | [一键添加到快捷指令](https://www.icloud.com/shortcuts/2f3770e04aff4f43948e7feede2504dd) |
 
 导入时会弹窗引导填写 `API_URL` 与 `API_TOKEN`；若暂未填写，也可先跳过设置，稍后在快捷指令编辑页按顶部注释填入。
 
