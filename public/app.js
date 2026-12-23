@@ -923,23 +923,28 @@ function renderVersionInfo(info, currentVersion) {
   const textEl = $("versionText");
   const linkEl = $("releaseLink");
   const dotEl = $("updateDot");
+  const newBadgeEl = $("versionNewBadge");
   if (info?.has_update && info?.latest_version) {
     textEl.textContent = `当前 v${ver} · 发现新版本 v${info.latest_version}`;
     linkEl.href = info.release_url || "https://github.com/tgkeycc/ClipBox/releases";
     linkEl.hidden = false;
     dotEl.hidden = false;
+    newBadgeEl.hidden = false;
   } else if (info?.status === "error") {
     textEl.textContent = `当前 v${ver} · 检查更新失败，请稍后重试`;
     linkEl.hidden = true;
     dotEl.hidden = true;
+    newBadgeEl.hidden = true;
   } else if (info?.status === "ok" || info?.status === "no_release") {
     textEl.textContent = `当前 v${ver} · 已是最新版本`;
     linkEl.hidden = true;
     dotEl.hidden = true;
+    newBadgeEl.hidden = true;
   } else {
     textEl.textContent = `当前 v${ver}`;
     linkEl.hidden = true;
     dotEl.hidden = true;
+    newBadgeEl.hidden = true;
   }
 }
 

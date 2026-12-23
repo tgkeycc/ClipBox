@@ -1586,6 +1586,27 @@ dialog.confirm-modal {
   min-width: 0;
 }
 
+.version-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.version-new-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-accent-wash);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 30%, transparent);
+  color: var(--ui-accent-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
 .version-actions {
   display: inline-flex;
   align-items: center;
