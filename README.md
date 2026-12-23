@@ -138,8 +138,6 @@ npm run deploy
 | **D1 数据库** | 500 万行读 / 天、10 万行写 / 天、单库 500 MB（按宽 1080 + 60% JPEG 约可存 2,000~3,000 张截图，可在「⚙️ 设置」查看实时用量） |
 | **Workers AI** | 10,000 Neurons / 天（超额时正常保存收藏，并于次日 UTC 00:15 自动补跑 AI 摘要） |
 
-> 💡 **老版本升级提示**：若你从早期未拆分图片表的旧版本升级，且库内已存有数百张大图，执行 `wrangler d1 migrations apply` 前建议先清理不再需要的已读大图，避免单条迁移语句触及 D1 执行时长上限。
-
 ## License
 
 本项目遵循 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)** 协议（源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)）。
