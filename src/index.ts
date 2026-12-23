@@ -10,7 +10,6 @@ import {
   normalizeUrlForDedup,
   parseShareInput,
   safeFetch,
-  sanitizeHttpUrl,
   type Platform,
 } from "./parser";
 
@@ -1168,26 +1167,52 @@ async function handleCheckVersion(url: URL, ctx: ExecutionContext): Promise<Resp
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 4500);
   try {
-    const res = await fetch(`https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest`, {
+    // Use github.com redirect instead of api.github.com to avoid shared Workers IP 60/hr rate limit
+    const res = await fetch(`https://github.com/${UPSTREAM_REPO}/releases/latest`, {
+      method: "GET",
+      redirect: "manual",
       signal: controller.signal,
       headers: {
         "User-Agent": `ClipBox/${APP_VERSION}`,
-        Accept: "application/vnd.github+json",
       },
     });
+    await res.body?.cancel();
 
-    if (res.status === 404) {
-      const resp = jsonResponse({
+    const location = res.headers.get("location") ?? "";
+    const tagMatch = location.match(/\/releases\/tag\/([^/?#]+)/i);
+
+    let payload: {
+      current_version: string;
+      latest_version: string | null;
+      has_update: boolean;
+      release_url: string;
+      status: "ok" | "no_release" | "error";
+    };
+
+    if (res.status >= 300 && res.status < 400 && tagMatch?.[1]) {
+      const latestTag = decodeURIComponent(tagMatch[1]).trim();
+      const latestVersion = latestTag.replace(/^v/i, "") || APP_VERSION;
+      const hasUpdate = isNewerVersion(latestVersion, APP_VERSION);
+      payload = {
+        current_version: APP_VERSION,
+        latest_version: latestVersion,
+        has_update: hasUpdate,
+        release_url: `${RELEASES_URL}/tag/${encodeURIComponent(latestTag)}`,
+        status: "ok",
+      };
+    } else if (
+      res.status === 404 ||
+      (res.status >= 300 && res.status < 400 && location.includes("/releases")) ||
+      res.status === 200
+    ) {
+      payload = {
         current_version: APP_VERSION,
         latest_version: APP_VERSION,
         has_update: false,
         release_url: RELEASES_URL,
         status: "no_release",
-      });
-      return resp;
-    }
-
-    if (!res.ok) {
+      };
+    } else {
       return jsonResponse({
         current_version: APP_VERSION,
         latest_version: null,
@@ -1196,25 +1221,6 @@ async function handleCheckVersion(url: URL, ctx: ExecutionContext): Promise<Resp
         status: "error",
       });
     }
-
-    const data = (await res.json()) as {
-      tag_name?: string;
-      html_url?: string;
-      published_at?: string;
-    };
-    const latestTag = (data.tag_name ?? "").trim();
-    const latestVersion = latestTag.replace(/^v/i, "") || APP_VERSION;
-    const hasUpdate = Boolean(latestTag) && isNewerVersion(latestVersion, APP_VERSION);
-    const releaseUrl = sanitizeHttpUrl(data.html_url ?? "") ?? RELEASES_URL;
-
-    const payload = {
-      current_version: APP_VERSION,
-      latest_version: latestVersion,
-      has_update: hasUpdate,
-      release_url: releaseUrl,
-      published_at: data.published_at ?? null,
-      status: "ok",
-    };
 
     const resp = new Response(JSON.stringify(payload), {
       status: 200,

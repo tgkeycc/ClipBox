@@ -1735,25 +1735,43 @@ dialog.confirm-modal {
   border-radius: var(--ui-radius-md);
 }
 
-/* Top-Layer Centered Toast */
+/* Top-Layer Soft Centered Toast */
 .toast {
   position: fixed;
   inset: 0;
   margin: auto;
   width: fit-content;
   height: fit-content;
-  max-width: calc(100vw - 32px);
-  border: 0;
-  background: var(--ui-primary);
-  color: var(--ui-fg-on-primary);
-  padding: 12px 20px;
-  border-radius: var(--ui-radius-md);
-  font-size: 13.5px;
+  max-width: calc(100vw - 40px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(34, 32, 29, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #FAF9F5;
+  padding: 10px 20px;
+  border-radius: var(--ui-radius-pill);
+  font-size: 13px;
   font-weight: 500;
+  letter-spacing: 0.01em;
   text-align: center;
-  box-shadow: var(--ui-shadow-md);
+  box-shadow: 0 10px 30px rgba(20, 20, 19, 0.18);
   pointer-events: none;
+  opacity: 0;
+  transform: scale(0.95) translateY(4px);
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 60;
+}
+
+.toast.is-visible {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+
+:root[data-theme="dark"] .toast {
+  border-color: rgba(245, 242, 232, 0.14);
+  background: rgba(44, 40, 32, 0.90);
+  color: #F4F2EC;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
 /* Mobile Adaptation (< 768px — zero horizontal overflow) */

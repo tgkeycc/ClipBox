@@ -65,6 +65,8 @@ function closeOpenCardMenu(restoreFocus = false) {
 
 function showToast(msg) {
   const el = $("toast");
+  clearTimeout(showToast._t);
+  clearTimeout(showToast._hideT);
   el.textContent = msg;
   el.hidden = false;
   if (typeof el.showPopover === "function") {
@@ -72,15 +74,20 @@ function showToast(msg) {
       el.showPopover();
     } catch {}
   }
-  clearTimeout(showToast._t);
+  requestAnimationFrame(() => {
+    el.classList.add("is-visible");
+  });
   showToast._t = setTimeout(() => {
-    if (typeof el.hidePopover === "function") {
-      try {
-        el.hidePopover();
-      } catch {}
-    }
-    el.hidden = true;
-  }, 2800);
+    el.classList.remove("is-visible");
+    showToast._hideT = setTimeout(() => {
+      if (typeof el.hidePopover === "function") {
+        try {
+          el.hidePopover();
+        } catch {}
+      }
+      el.hidden = true;
+    }, 240);
+  }, 2200);
 }
 
 function askConfirm({ title, description, confirmText = "确定", danger = false }) {
