@@ -515,6 +515,13 @@
         <div class="modal-body settings-ledger">
           <form id="apiTokenForm" class="ledger-block">
             <label class="field">
+              <span class="field-label">API_URL（iOS 快捷指令接收地址）</span>
+              <div class="inline-input-row">
+                <input id="settingsApiUrl" class="ui-input ui-mono" type="text" readonly autocomplete="off" />
+                <button type="button" class="btn btn-outline small-btn" id="copyApiUrlBtn">复制</button>
+              </div>
+            </label>
+            <label class="field">
               <span class="field-label">API_TOKEN（仅供 iOS 快捷指令上传）</span>
               <div class="inline-input-row">
                 <input id="settingsApiToken" class="ui-input ui-mono" type="password" autocomplete="off" placeholder="至少 16 位字符" required />

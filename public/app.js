@@ -914,6 +914,7 @@ async function logout() {
 async function openSettingsModal() {
   try {
     const data = await apiFetch("/api/settings");
+    $("settingsApiUrl").value = `${window.location.origin}/api/collect`;
     const tokenInput = $("settingsApiToken");
     tokenInput.type = "password";
     tokenInput.value = data.api_token || "";
@@ -1124,6 +1125,10 @@ async function init() {
   });
 
   // Settings controls
+  $("copyApiUrlBtn").addEventListener("click", () => {
+    const val = $("settingsApiUrl").value.trim();
+    if (val) copyText(val, "API_URL 已复制");
+  });
   $("toggleApiTokenBtn").addEventListener("click", () => {
     const input = $("settingsApiToken");
     const hidden = input.type === "password";
