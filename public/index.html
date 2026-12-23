@@ -516,14 +516,14 @@
         <div class="modal-body settings-ledger">
           <form id="apiTokenForm" class="ledger-block">
             <label class="field">
-              <span class="field-label">API_URL（iOS 快捷指令接收地址）</span>
+              <span class="field-label">API_URL（快捷指令与浏览器插件接收地址）</span>
               <div class="inline-input-row">
                 <input id="settingsApiUrl" class="ui-input ui-mono" type="text" readonly autocomplete="off" />
                 <button type="button" class="btn btn-outline small-btn" id="copyApiUrlBtn">复制</button>
               </div>
             </label>
             <label class="field">
-              <span class="field-label">API_TOKEN（仅供 iOS 快捷指令上传）</span>
+              <span class="field-label">API_TOKEN（快捷指令与浏览器插件上传令牌）</span>
               <div class="inline-input-row">
                 <input id="settingsApiToken" class="ui-input ui-mono" type="password" autocomplete="off" placeholder="至少 16 位字符" required />
                 <button type="button" class="btn btn-outline small-btn" id="toggleApiTokenBtn">显示</button>
@@ -531,7 +531,7 @@
                 <button type="button" class="btn btn-outline small-btn" id="genApiTokenBtn">随机</button>
               </div>
             </label>
-            <p class="muted small-text">仅拥有收藏写入权限，无法修改密码或删除数据。修改后需同步更新手机快捷指令。</p>
+            <p class="muted small-text">仅拥有收藏写入权限，无法修改密码或删除数据。修改后需同步更新手机快捷指令与浏览器插件。</p>
             <div class="settings-actions">
               <button type="submit" class="btn btn-primary small-btn is-muted" id="saveApiTokenBtn" disabled>保存令牌</button>
             </div>
