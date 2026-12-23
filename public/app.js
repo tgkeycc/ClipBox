@@ -544,6 +544,7 @@ function createCardElement(item) {
     img.addEventListener("error", () => thumbWrap.remove());
     img.addEventListener("click", () => {
       const lbImg = $("lightboxImg");
+      lbImg.classList.remove("is-zoomed");
       lbImg.removeAttribute("src");
       $("lightboxTitle").textContent = item.title || "图片预览";
       lbImg.src = imgUrl;
@@ -1032,7 +1033,13 @@ async function init() {
   ["addDialog", "editDialog", "settingsDialog", "lightboxDialog", "guideDialog", "confirmDialog"].forEach((id) =>
     setupDialogLightDismiss($(id))
   );
-  $("lightboxDialog").addEventListener("close", () => $("lightboxImg").removeAttribute("src"));
+  $("lightboxDialog").addEventListener("close", () => {
+    $("lightboxImg").classList.remove("is-zoomed");
+    $("lightboxImg").removeAttribute("src");
+  });
+  $("lightboxImg").addEventListener("click", () => {
+    $("lightboxImg").classList.toggle("is-zoomed");
+  });
 
   // Sidebar desktop collapse state
   if (localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1") {

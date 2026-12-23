@@ -1361,7 +1361,13 @@ dialog.guide-modal {
 }
 
 dialog.lightbox {
-  width: min(calc(100vw - 2rem), 920px);
+  width: min(calc(100vw - 2rem), 1320px);
+  max-height: calc(100vh - 24px);
+}
+
+dialog.lightbox .modal-shell {
+  padding: 16px 20px 20px;
+  gap: 12px;
 }
 
 dialog.confirm-modal {
@@ -1748,12 +1754,25 @@ dialog.confirm-modal {
 .lightbox-body {
   display: grid;
   place-items: center;
+  overflow: auto;
+  max-height: 85vh;
 }
 
 .lightbox-body img {
   max-width: 100%;
-  max-height: 74vh;
+  max-height: 84vh;
+  width: auto;
+  height: auto;
   border-radius: var(--ui-radius-md);
+  cursor: zoom-in;
+  transition: transform 140ms ease;
+}
+
+.lightbox-body img.is-zoomed {
+  max-width: none;
+  max-height: none;
+  width: max(100%, min(1600px, 145vw));
+  cursor: zoom-out;
 }
 
 /* Top-Layer Soft Centered Toast */
