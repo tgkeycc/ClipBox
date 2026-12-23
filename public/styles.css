@@ -1591,17 +1591,50 @@ dialog.confirm-modal {
   flex: none;
 }
 
+.guide-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-section + .guide-section {
+  padding-top: 18px;
+  border-top: 1px solid var(--ui-border);
+}
+
+.guide-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.guide-section-badge {
+  padding: 2px 8px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-accent-wash);
+  color: var(--ui-accent-strong);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .guide-content h3 {
-  margin: 6px 0 2px;
-  font-size: 14px;
+  margin: 0;
+  font-size: 14.5px;
   font-weight: 600;
+}
+
+.guide-content h4 {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-fg);
 }
 
 .shortcut-links {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 2px;
 }
 
 .shortcut-link-btn {
@@ -1611,7 +1644,7 @@ dialog.confirm-modal {
 }
 
 .shortcut-hint {
-  margin: -2px 0 2px;
+  margin: 0;
   line-height: 1.6;
 }
 

@@ -587,56 +587,65 @@
           </button>
         </div>
         <div class="modal-body guide-content">
-          <div class="code-row">
-            <span class="method-pill">POST</span>
-            <code id="apiEndpointCode" class="ui-mono"></code>
-            <button type="button" class="btn btn-outline small-btn" id="copyEndpointBtn">复制</button>
-          </div>
           <p id="localhostWarning" class="warn-banner" hidden>
             当前为本地预览地址（localhost），手机端无法直接访问，配置快捷指令时请使用部署后的线上域名。
           </p>
 
-          <div class="shortcut-links">
-            <a
-              class="btn btn-primary shortcut-link-btn"
-              href="https://www.icloud.com/shortcuts/26ba9e94ee60498099b71b75b38e7bb7"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              一键添加：保存到 ClipBox（链接/口令）
-            </a>
-            <a
-              class="btn btn-outline shortcut-link-btn"
-              href="https://www.icloud.com/shortcuts/0d912c44c31d4e5abcfe223b0264a32d"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              一键添加：截屏到 ClipBox（一键截屏）
-            </a>
-          </div>
-          <p class="muted small-text shortcut-hint">
-            导入时会弹窗提示填写 <code>API_URL</code> 与 <code>API_TOKEN</code>（均可直接在「系统设置」中一键复制），也可先跳过设置、添加后再到快捷指令编辑页填写。
-          </p>
+          <section class="guide-section">
+            <div class="guide-section-head">
+              <h3>成品快捷指令</h3>
+              <span class="guide-section-badge">推荐</span>
+            </div>
+            <div class="shortcut-links">
+              <a
+                class="btn btn-primary shortcut-link-btn"
+                href="https://www.icloud.com/shortcuts/26ba9e94ee60498099b71b75b38e7bb7"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                保存到 ClipBox（链接/口令）
+              </a>
+              <a
+                class="btn btn-outline shortcut-link-btn"
+                href="https://www.icloud.com/shortcuts/0d912c44c31d4e5abcfe223b0264a32d"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                截屏到 ClipBox（一键截屏）
+              </a>
+            </div>
+            <p class="muted small-text shortcut-hint">
+              导入时会弹窗提示填写 <code>API_URL</code> 与 <code>API_TOKEN</code>（均可直接在「系统设置」中一键复制），也可先跳过设置、添加后再到快捷指令编辑页填写。
+            </p>
+          </section>
 
-          <h3>快捷指令 1：分享链接 / 口令（开启「在共享表单中显示」）</h3>
-          <ol>
-            <li>接收来自共享表单的「URL 和文本」</li>
-            <li>添加操作「获取 URL 内容」：
-              <ul>
-                <li>方法：<code>POST</code>，请求头 <code>Authorization</code> = <code>Bearer 你的API_TOKEN</code></li>
-                <li>请求体：<code>JSON</code>，文本字段 <code>text</code> = <code>快捷指令输入</code></li>
-              </ul>
-            </li>
-            <li>添加操作「显示通知」：“已存入 ClipBox”</li>
-          </ol>
+          <section class="guide-section">
+            <div class="guide-section-head">
+              <h3>手动搭建教程</h3>
+              <span class="muted small-text">可选</span>
+            </div>
 
-          <h3>快捷指令 2：一键截屏上传（推荐绑定「轻点背面两下」）</h3>
-          <ol>
-            <li>添加操作「截屏」→「调整图像大小」（宽度 <code>1080</code>，高度自动）</li>
-            <li>添加操作「转换图像」：格式 <code>JPEG</code>，质量约 <code>60%</code>（确保 &lt; 500 KB）</li>
-            <li>添加操作「获取 URL 内容」：方法 <code>POST</code>，头部同上，请求体选 <code>文件</code> → <code>转换后的图像</code></li>
-            <li>添加操作「显示通知」：“截图已存入 ClipBox”</li>
-          </ol>
+            <h4>快捷指令 1：分享链接 / 口令（开启「在共享表单中显示」）</h4>
+            <ol>
+              <li>接收来自共享表单的「URL 和文本」，无输入时选「获取剪贴板」</li>
+              <li>添加操作「获取 URL 内容」：
+                <ul>
+                  <li>URL：填入「系统设置」中的 <code>API_URL</code></li>
+                  <li>方法：<code>POST</code>，请求头 <code>Authorization</code> = <code>Bearer 你的API_TOKEN</code></li>
+                  <li>请求体：<code>JSON</code>，文本字段 <code>text</code> = <code>快捷指令输入</code></li>
+                </ul>
+              </li>
+              <li>添加操作「显示通知」：“已存入 ClipBox”</li>
+            </ol>
+
+            <h4>快捷指令 2：一键截屏上传（推荐绑定「轻点背面两下」）</h4>
+            <ol>
+              <li>添加操作「等待 1 秒」（若用悬浮球菜单可避开遮挡）→「截屏」→「调整图像大小」（宽度 <code>1080</code>，高度自动）</li>
+              <li>添加操作「转换图像」：格式 <code>JPEG</code>，质量约 <code>60%</code>（确保 &lt; 500 KB）</li>
+              <li>添加操作「获取 URL 内容」：URL 与请求头同上，方法 <code>POST</code>，请求体选 <code>文件</code> → <code>转换后的图像</code></li>
+              <li>添加操作「显示通知」：“截图已存入 ClipBox”</li>
+            </ol>
+          </section>
         </div>
       </div>
     </dialog>

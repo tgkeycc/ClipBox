@@ -881,7 +881,6 @@ function showApp() {
   state.authenticated = true;
   $("authView").hidden = true;
   $("appView").hidden = false;
-  $("apiEndpointCode").textContent = `${location.origin}/api/collect`;
   $("localhostWarning").hidden = !(location.hostname === "localhost" || location.hostname === "127.0.0.1");
   syncSearchPlaceholder();
   applyLayoutMode(state.layout);
@@ -1060,7 +1059,6 @@ async function init() {
     closeDrawer();
     $("guideDialog").showModal();
   });
-  $("copyEndpointBtn").addEventListener("click", () => copyText(`${location.origin}/api/collect`, "接口地址已复制"));
 
   $("loadMoreBtn").addEventListener("click", () => loadItems(true));
   if ("IntersectionObserver" in window) {
