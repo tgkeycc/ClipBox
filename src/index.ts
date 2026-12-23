@@ -30,8 +30,8 @@ function resolveSafeImageMime(bytes: Uint8Array): string | null {
 const HEIC_REJECT_MSG =
   "检测到 iPhone HEIC 原图（浏览器无法直接显示），请在快捷指令中先添加「转换图像 → JPEG（质量 60%）」后再上传。";
 
-const MAX_IMAGE_BYTES = 500 * 1024; // 500 KB (keeps 500 MB free D1 comfortably holding 2,500+ screenshots)
-const MAX_REQUEST_BODY_BYTES = 1_500_000; // 1.5 MB hard cap on incoming request payloads
+const MAX_IMAGE_BYTES = 900 * 1024; // 900 KB (safely under D1 1 MB row cap while supporting crisp Retina desktop screenshots)
+const MAX_REQUEST_BODY_BYTES = 2_000_000; // 2 MB hard cap on incoming request payloads (fits base64 JSON of 900 KB images)
 const MAX_JSON_CONTROL_BYTES = 64 * 1024; // 64 KB cap on JSON control endpoints
 const MAX_COVER_BYTES = 10 * 1024 * 1024; // 10 MB cap for proxied cover thumbnails
 const MAX_AI_ATTEMPTS = 3;
@@ -716,7 +716,7 @@ function validateUploadedImage(bytes: Uint8Array): { mime: string | null; error:
       mime: null,
       error: jsonResponse(
         {
-          error: `图片过大 (${Math.round(bytes.byteLength / 1024)} KB)，上限为 500 KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG（质量 60%）。`,
+          error: `图片过大 (${Math.round(bytes.byteLength / 1024)} KB)，上限为 ${Math.round(MAX_IMAGE_BYTES / 1024)} KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG。`,
         },
         413
       ),
@@ -796,7 +796,7 @@ async function handleCollect(
       if (fileEntry.size > MAX_IMAGE_BYTES) {
         return jsonResponse(
           {
-            error: `图片过大 (${Math.round(fileEntry.size / 1024)} KB)，上限为 500 KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG（质量 60%）。`,
+            error: `图片过大 (${Math.round(fileEntry.size / 1024)} KB)，上限为 ${Math.round(MAX_IMAGE_BYTES / 1024)} KB。请在快捷指令中将宽度设为 1080 并转换为 JPEG。`,
           },
           413
         );
